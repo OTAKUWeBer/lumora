@@ -4,12 +4,14 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'package:audio_service/audio_service.dart' as svc;
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart' hide Track;
 import 'package:smtc_windows/smtc_windows.dart';
 
 import '../data/db.dart';
 import '../data/providers.dart';
+import 'volume.dart';
 
 enum RepeatMode2 { off, all, one }
 
@@ -81,6 +83,7 @@ class LumoraPlayer extends Notifier<NowState> {
   NowState build() {
     player = Player(configuration: const PlayerConfiguration(title: 'Lumora'));
     _configureMpv();
+    Future.microtask(() => ref.read(volumeProvider.notifier).apply());
     _subs
       ..add(
         player.stream.playing.listen((p) {
@@ -100,6 +103,7 @@ class LumoraPlayer extends Notifier<NowState> {
         player.stream.duration.listen((d) {
           state = state.copyWith(duration: d);
           _syncOs();
+          _fixStoredLength(d);
         }),
       )
       ..add(player.stream.completed.listen((_) => _syncOs()))
@@ -114,6 +118,18 @@ class LumoraPlayer extends Notifier<NowState> {
       player.dispose();
     });
     return const NowState();
+  }
+
+  /// Some files misreport their length in their headers. Once the decoder knows the
+  /// real one, keep it, so lists and totals are right next time.
+  void _fixStoredLength(Duration d) {
+    final t = state.current;
+    if (t == null || d <= Duration.zero || (d.inMilliseconds - t.durationMs).abs() < 1500) return;
+    // Only when the decoder's file really is this track (events can race a skip).
+    final pl = player.state.playlist;
+    if (pl.index < 0 || pl.index >= pl.medias.length || key(pl.medias[pl.index].uri) != key(t.path)) return;
+    final db = ref.read(dbProvider);
+    (db.update(db.tracks)..where((x) => x.id.equals(t.id))).write(TracksCompanion(durationMs: Value(d.inMilliseconds))).ignore();
   }
 
   Future<void> _configureMpv() async {
@@ -179,6 +195,30 @@ class LumoraPlayer extends Notifier<NowState> {
     state = state.copyWith(repeat: next);
   }
 
+  /// Adds a song to the end of the queue.
+  Future<void> append(Track t) async {
+    if (state.current == null) return playQueue([t]);
+    final m = Media(t.path);
+    _byUri[key(m.uri)] = t;
+    await player.add(m); // the playlist stream updates the queue
+  }
+
+  /// Opens the same queue again with the current song at a new address (an online stream
+  /// whose old address stopped working) and carries on from where it was.
+  Future<void> reopenCurrent(String newPath, {Duration at = Duration.zero}) async {
+    final cur = state.current;
+    if (cur == null) return;
+    final index = state.index;
+    final queue = [for (var i = 0; i < state.queue.length; i++) i == index ? cur.copyWith(path: newPath) : state.queue[i]];
+    await playQueue(queue, start: index);
+    if (at > const Duration(seconds: 3)) {
+      try {
+        await player.stream.duration.firstWhere((d) => d > Duration.zero).timeout(const Duration(seconds: 20));
+        await player.seek(at);
+      } catch (_) {}
+    }
+  }
+
   Future<void> addNext(Track t) async {
     if (state.current == null) return playQueue([t]);
     final m = Media(t.path);
@@ -239,9 +279,7 @@ class LumoraPlayer extends Notifier<NowState> {
     final t = state.current;
     if (t == null) return;
     final art = t.artPath != null ? Uri.file(t.artPath!).toString() : null;
-    _smtc?.updateMetadata(
-      MusicMetadata(title: t.title, artist: t.artist, album: t.album, albumArtist: t.albumArtist ?? t.artist, thumbnail: art),
-    );
+    _smtc?.updateMetadata(MusicMetadata(title: t.title, artist: t.artist, album: t.album, albumArtist: t.albumArtist ?? t.artist, thumbnail: art));
     _smtc?.setPlaybackStatus(state.playing ? PlaybackStatus.playing : PlaybackStatus.paused);
 
     final h = handler;
@@ -260,11 +298,7 @@ class LumoraPlayer extends Notifier<NowState> {
         h.playbackState.value.copyWith(
           playing: state.playing,
           processingState: svc.AudioProcessingState.ready,
-          controls: [
-            svc.MediaControl.skipToPrevious,
-            state.playing ? svc.MediaControl.pause : svc.MediaControl.play,
-            svc.MediaControl.skipToNext,
-          ],
+          controls: [svc.MediaControl.skipToPrevious, state.playing ? svc.MediaControl.pause : svc.MediaControl.play, svc.MediaControl.skipToNext],
           systemActions: const {svc.MediaAction.seek},
           androidCompactActionIndices: const [0, 1, 2],
           updatePosition: player.state.position,

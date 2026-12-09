@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import '../core/paths.dart';
 
 part 'db.g.dart';
 
@@ -47,7 +46,7 @@ class LumoraDb extends _$LumoraDb {
             driftDatabase(
               name: 'lumora',
               // App data folder, not the user's Documents.
-              native: DriftNativeOptions(databasePath: () async => p.join((await getApplicationSupportDirectory()).path, 'lumora.sqlite')),
+              native: DriftNativeOptions(databasePath: () async => dataPath('lumora.sqlite')),
             ),
       );
 

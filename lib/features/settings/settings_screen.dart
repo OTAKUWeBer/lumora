@@ -1,6 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+
+import '../../online/models.dart' show onlineSupported;
+import '../../online/online_results.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -82,6 +85,7 @@ class SettingsScreen extends ConsumerWidget {
 
         if (Platform.isAndroid) ...[_Section(theme: t, title: 'Permissions'), const Card(child: _PermissionTiles())],
 
+        if (onlineSupported) ...[_Section(theme: t, title: 'Online'), const Card(child: OnlineSettings())],
         _Section(theme: t, title: 'About'),
         Card(
           child: Padding(
@@ -92,7 +96,7 @@ class SettingsScreen extends ConsumerWidget {
                 Wordmark(color: t.text, dot: t.accent, style: t.display(26), markSize: 22),
                 const SizedBox(height: 10),
                 Text(
-                  'Offline music player. No ads, no accounts, no tracking. Your music never leaves this device.',
+                  'A player for your own music. No ads, no accounts, no tracking. It uses the internet only when you search, play or download a song online, which goes through YouTube Music.',
                   style: TextStyle(color: t.textDim, height: 1.45),
                 ),
               ],
@@ -313,7 +317,7 @@ class _MotionTiles extends ConsumerWidget {
           value: ref.watch(reactiveProvider),
           onChanged: motion ? ref.read(reactiveProvider.notifier).set : null,
           title: const Text('Move with the music'),
-          subtitle: const Text('Backgrounds and glow follow the beat and loudness'),
+          subtitle: const Text("On themes made for it: Cassette '84, Pocket, Cyber, Terminal, Amber CRT, Retro '70s, Y2K Chrome, Eclipse"),
         ),
         SwitchListTile(
           value: ref.watch(spinProvider),

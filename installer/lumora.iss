@@ -3,11 +3,11 @@
 ;   flutter build windows --release
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\lumora.iss
 ;
-; Output: dist\Lumora-<version>-windows-x64-setup.exe
+; Output: dist\Lumora-<version>-windows-setup.exe
 ; Override the version from the command line: ISCC /DAppVersion=1.2.0 installer\lumora.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "2.0.0"
 #endif
 #define AppName "Lumora"
 #define AppExe "lumora.exe"
@@ -35,7 +35,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\dist
-OutputBaseFilename={#AppName}-{#AppVersion}-windows-x64-setup
+OutputBaseFilename={#AppName}-{#AppVersion}-windows-setup
 SetupIconFile=..\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
@@ -46,7 +46,7 @@ CloseApplications=yes
 RestartApplications=no
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}
-VersionInfoDescription={#AppName} offline music player setup
+VersionInfoDescription={#AppName} music player setup
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

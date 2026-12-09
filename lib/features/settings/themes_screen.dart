@@ -96,27 +96,33 @@ class _ThemeCard extends StatelessWidget {
                         if (selected) Icon(Icons.check_circle, color: t.accent, size: 18),
                       ],
                     ),
-                    const Spacer(),
-                    // miniature record + controls
-                    Center(
-                      child: Container(
-                        width: 64,
-                        height: 64,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xFF0B0A09),
-                          border: Border.all(color: t.textDim.withValues(alpha: .3)),
-                        ),
-                        child: Center(
-                          child: Container(
-                            width: 24,
-                            height: 24,
-                            decoration: BoxDecoration(shape: BoxShape.circle, color: t.accent2),
-                          ),
-                        ),
+                    // miniature record: takes whatever room the text leaves, so a large
+                    // text size never overflows the card
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (_, c) {
+                          final d = (c.maxHeight - 8).clamp(0.0, 64.0);
+                          return Center(
+                            child: Container(
+                              width: d,
+                              height: d,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: const Color(0xFF0B0A09),
+                                border: Border.all(color: t.textDim.withValues(alpha: .3)),
+                              ),
+                              child: Center(
+                                child: Container(
+                                  width: d * .375,
+                                  height: d * .375,
+                                  decoration: BoxDecoration(shape: BoxShape.circle, color: t.accent2),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ),
-                    const Spacer(),
                     Text(t.heading(t.name), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.display(20)),
                     const SizedBox(height: 4),
                     Text(

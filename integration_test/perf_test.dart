@@ -1,3 +1,4 @@
+import 'dart:io';
 // Frame-time benchmark: every theme's animated scene, with music playing, real frames.
 //
 //   flutter test integration_test/perf_test.dart -d windows --profile \
@@ -6,6 +7,7 @@ import 'dart:ui';
 
 import 'package:drift/drift.dart' show InsertMode;
 import 'package:flutter/material.dart';
+import 'package:lumora/core/paths.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,11 +26,15 @@ const musicDir = String.fromEnvironment('LUMORA_TEST_MUSIC');
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Never touch the real library, settings or caches of the Lumora on this machine.
+  dataDirOverride = '${Directory.systemTemp.path}${Platform.pathSeparator}lumora_it';
+  SharedPreferences.setPrefix('lumora_it.');
 
   testWidgets('frame times', (t) async {
     binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
     MediaKit.ensureInitialized();
     final prefs = await SharedPreferences.getInstance();
+    await prefs.clear(); // every run starts from default settings (test keys only)
     await prefs.setBool('seeded_folders', true);
     final c = ProviderContainer(overrides: [prefsProvider.overrideWithValue(prefs)]);
     final db = c.read(dbProvider);

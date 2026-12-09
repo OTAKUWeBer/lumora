@@ -105,11 +105,14 @@ Future<Lyrics?> loadLyrics(String trackPath) async {
   }
 }
 
-/// Looks for `song.lrc` next to `song.flac` (also `.txt`), in any letter case.
+/// Looks for `song.lrc` next to `song.flac` (also `.txt`), in any letter case, then in
+/// a `lyrics/` folder beside the song (the layout many lyric downloaders use).
 Future<Lyrics?> loadSidecarLyrics(String trackPath) async {
-  final base = p.withoutExtension(trackPath);
-  for (final ext in const ['.lrc', '.LRC', '.Lrc', '.txt', '.TXT']) {
-    final f = File('$base$ext');
+  final dir = p.dirname(trackPath), name = p.basenameWithoutExtension(trackPath);
+  for (final f in [
+    for (final sub in const ['', 'lyrics', 'Lyrics', 'LRC', 'lrc'])
+      for (final ext in const ['.lrc', '.LRC', '.Lrc', '.txt', '.TXT']) File(p.join(dir, sub, '$name$ext')),
+  ]) {
     try {
       if (!await f.exists()) continue;
       if (await f.length() > 2 * 1024 * 1024) continue; // not a lyrics file

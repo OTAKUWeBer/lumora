@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'paths.dart';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../theme/theme_controller.dart';
 import 'energy.dart';
@@ -58,7 +58,7 @@ class _PulseEngine {
     if (_decoding) return; // picked up again when the current decode finishes
     _decoding = true;
     try {
-      final dir = '${(await getApplicationSupportDirectory()).path}/energy';
+      final dir = await dataPath('energy');
       String? doing;
       while (doing != _path && _path != null) {
         doing = _path;
@@ -83,7 +83,15 @@ class _PulseEngine {
     }
     final track = now.current;
     final enabled = ref.read(reactiveProvider) && ref.read(motionProvider);
-    if (track != null && track.path != _path) _load(track.path);
+    // Streams have no file to analyse: they get the gentle fallback motion.
+    if (track != null && track.path != _path) {
+      if (track.path.startsWith('http')) {
+        _path = track.path;
+        _map = null;
+      } else {
+        _load(track.path);
+      }
+    }
 
     var target = 0.0;
     if (enabled && now.playing && track != null) {

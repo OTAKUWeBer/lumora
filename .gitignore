@@ -48,3 +48,6 @@ app.*.map.json
 *.iml
 .idea/
 /dist/
+
+# Python helper scripts
+__pycache__/

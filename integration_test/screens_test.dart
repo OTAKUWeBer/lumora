@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:drift/drift.dart' show InsertMode;
 import 'package:flutter/material.dart';
+import 'package:lumora/core/paths.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -61,11 +62,15 @@ Future<void> back(WidgetTester t) async {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Never touch the real library, settings or caches of the Lumora on this machine.
+  dataDirOverride = '${Directory.systemTemp.path}${Platform.pathSeparator}lumora_it';
+  SharedPreferences.setPrefix('lumora_it.');
 
   testWidgets('screens', (t) async {
     Directory(shotsDir).createSync(recursive: true);
     MediaKit.ensureInitialized();
     final prefs = await SharedPreferences.getInstance();
+    await prefs.clear(); // every run starts from default settings (test keys only)
     await prefs.setBool('seeded_folders', true);
     await prefs.remove('theme');
     await prefs.remove('font');
@@ -97,7 +102,10 @@ void main() {
       debugPrint('ENERGY ${tr.path.split('.').last} frames=${map?.length} beats=${map?.where((v) => v & 0x80 != 0).length} ${sw.elapsedMilliseconds}ms');
       if (tr.title == 'Headlights') expect(map, isNotNull, reason: 'native decode failed');
     }
-    // The music pulse must actually move while a song plays.
+    // The music pulse must actually move while a song plays (on a theme that follows
+    // the beat; calm themes leave the pulse engine idle on purpose).
+    c.read(themeProvider.notifier).select(themeById('cyber'));
+    await settle(t);
     final pulse = c.read(pulseProvider);
     var peak = 0.0, beats = 0;
     for (var i = 0; i < 40; i++) {
@@ -108,12 +116,14 @@ void main() {
     }
     debugPrint('PULSE peak=${peak.toStringAsFixed(2)} beats=$beats');
     expect(peak, greaterThan(.05), reason: 'live loudness never moved');
+    c.read(themeProvider.notifier).select(themeById('lumora'));
+    await settle(t);
 
     // ── desktop ──
     await shot(t, 'd1_library');
     await t.enterText(find.byType(TextField).first, 'ivy');
     await shot(t, 'd2_search');
-    await t.enterText(find.byType(TextField).first, '');
+    await t.tap(find.byIcon(Icons.close_rounded).first);
     await settle(t);
     await go(t, 'Albums');
     await shot(t, 'd3_albums');

@@ -1,8 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import '../core/paths.dart';
 
 import '../theme/theme_controller.dart';
 import 'db.dart';
@@ -53,7 +52,7 @@ class ScanController extends Notifier<ScanProgress?> {
   }
 
   /// Bump when the scanner learns something new, so old libraries get re-read once.
-  static const _scannerVersion = 2;
+  static const _scannerVersion = 3; // 3: OS fallback for covers and tags
 
   /// Safe to call any time. A request during a scan runs once more right after it,
   /// and every caller's future completes only after a scan that started after
@@ -82,8 +81,7 @@ class ScanController extends Notifier<ScanProgress?> {
     try {
       final prefs = ref.read(prefsProvider);
       final full = (prefs.getInt('scanner_version') ?? 0) < _scannerVersion;
-      final support = await getApplicationSupportDirectory();
-      final scanner = LibraryScanner(ref.read(dbProvider), p.join(support.path, 'art'), full: full);
+      final scanner = LibraryScanner(ref.read(dbProvider), await dataPath('art'), full: full);
       await for (final s in scanner.scan()) {
         state = s;
       }

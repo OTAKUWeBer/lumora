@@ -1,0 +1,376 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/player.dart';
+import '../theme/lumora_theme.dart';
+import '../theme/theme_controller.dart';
+import '../widgets/art.dart';
+import '../widgets/live_bars.dart';
+import 'controller.dart';
+import 'models.dart';
+
+bool looksLikeLink(String text) => text.trim().startsWith('https://');
+
+/// The results list of the Online section: songs from YouTube Music. Tap a song to play it by
+/// streaming; the download button saves it into the library. Nothing here runs until
+/// the user asks for it.
+class OnlineResults extends ConsumerWidget {
+  const OnlineResults({super.key, required this.query});
+
+  /// What is typed in the search box right now.
+  final String query;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = ref.watch(themeProvider);
+    final s = ref.watch(onlineProvider);
+    final c = ref.read(onlineProvider.notifier);
+    final ready = s.tools?.ready ?? false;
+    final current = s.query.toLowerCase() == query.trim().toLowerCase();
+    final link = looksLikeLink(query);
+    final pending = s.results.where((r) => s.jobs[r.url] == null || s.jobs[r.url]!.state == JobState.failed).length;
+
+    Widget message(String text, {Widget? action}) => Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              text,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: t.textDim, fontSize: 15, height: 1.5),
+            ),
+            if (action != null) ...[const SizedBox(height: 16), action],
+          ],
+        ),
+      ),
+    );
+
+    final Widget body;
+    if (Platform.isAndroid && !ready) {
+      body = const SizedBox.shrink();
+    } else if (query.trim().isEmpty) {
+      body = message('Type a song and artist, or paste a Spotify or YouTube link, then press Enter.');
+    } else if (s.searching) {
+      body = message('Searching online…');
+    } else if (!current) {
+      // Typing: the search starts by itself a moment after the last key.
+      body = message('Searching online…');
+    } else if (s.error.isNotEmpty) {
+      body = message(
+        s.error,
+        action: OutlinedButton(onPressed: () => c.search(query), child: const Text('Try again')),
+      );
+    } else {
+      body = ListView.builder(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 24),
+        itemExtent: 68,
+        itemCount: s.results.length,
+        itemBuilder: (_, i) => _Row(theme: t, track: s.results[i], state: s, ready: ready),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (s.tools != null && !ready)
+          _ToolsCard(
+            theme: t,
+            state: s,
+            onInstall: ({bool update = false}) async {
+              await c.install(update: update);
+              // Carry on with what was typed while it was off.
+              if (query.trim().isNotEmpty) c.search(query);
+            },
+          ),
+        if (current && s.results.isNotEmpty && !s.searching && (ready || !Platform.isAndroid))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 6, 16, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    Platform.isAndroid ? 'From YouTube Music · tap to play' : 'From YouTube Music · tap to play by streaming · download to keep',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: t.textDim, fontSize: 12.5),
+                  ),
+                ),
+                // Only for a pasted album or playlist: a normal search returns versions
+                // of the same song, which nobody wants all of.
+                if (link && s.results.length > 1 && pending > 0)
+                  TextButton.icon(
+                    onPressed: c.downloadAll,
+                    icon: const Icon(Icons.download_rounded, size: 18),
+                    label: Text('Download these $pending'),
+                  ),
+              ],
+            ),
+          ),
+        Expanded(child: body),
+      ],
+    );
+  }
+}
+
+class _ToolsCard extends StatelessWidget {
+  const _ToolsCard({required this.theme, required this.state, required this.onInstall});
+  final LumoraTheme theme;
+  final OnlineState state;
+  final Future<void> Function({bool update}) onInstall;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = theme;
+    final busy = state.installing.isNotEmpty;
+    final missing = [if (!(state.tools?.ytDlp ?? false)) 'yt-dlp', if (!(state.tools?.ffmpeg ?? false)) 'ffmpeg'].join(' and ');
+    return Container(
+      margin: const EdgeInsets.fromLTRB(20, 6, 20, 6),
+      padding: const EdgeInsets.all(16),
+      constraints: const BoxConstraints(maxWidth: 640),
+      decoration: BoxDecoration(
+        color: t.surfaceAlt,
+        borderRadius: t.borderRadius,
+        border: Border.all(color: t.accent.withValues(alpha: .35)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  Platform.isAndroid ? 'Turn on online mode' : 'One-time setup',
+                  style: TextStyle(color: t.text, fontWeight: FontWeight.w600, fontSize: 15),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  busy
+                      ? state.installing
+                      : state.installError.isNotEmpty
+                      ? state.installError
+                      : Platform.isAndroid
+                      ? 'Search, play and download songs through YouTube Music. Nothing goes online until you turn this on. Setup takes a few seconds.'
+                      : 'Playing and downloading online songs needs $missing. Lumora can fetch the official builds (about 100 MB), check them against their published checksums, and keep them in its own folder.',
+                  style: TextStyle(color: state.installError.isNotEmpty && !busy ? t.accent : t.textDim, fontSize: 13, height: 1.4),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 16),
+          busy
+              ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.5))
+              : FilledButton(
+                  onPressed: () => onInstall(),
+                  child: Text(
+                    state.installError.isNotEmpty
+                        ? 'Try again'
+                        : Platform.isAndroid
+                        ? 'Turn on'
+                        : 'Install',
+                  ),
+                ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Row extends ConsumerWidget {
+  const _Row({required this.theme, required this.track, required this.state, required this.ready});
+  final LumoraTheme theme;
+  final OnlineTrack track;
+  final OnlineState state;
+  final bool ready;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = theme;
+    final c = ref.read(onlineProvider.notifier);
+    final j = state.jobs[track.url];
+    final loading = state.loading == track.url;
+    final playError = state.playErrors[track.url];
+    final now = ref.watch(playerProvider.select((s) => (s.current?.path, s.playing)));
+    final isCurrent = now.$1 != null && onlineFor(now.$1!)?.url == track.url;
+    final problem = j?.state == JobState.failed ? j!.error : playError;
+    final sub = [track.artist, if (track.album.isNotEmpty) track.album].where((x) => x.isNotEmpty).join(' · ');
+
+    Future<void> play() async {
+      // A finished download plays from the library; anything else streams.
+      if (j?.state == JobState.done && j!.path != null) {
+        final row = await c.trackFor(j.path!);
+        if (row != null) {
+          return ref.read(playerProvider.notifier).playQueue([row]);
+        }
+      }
+      if (isCurrent) return ref.read(playerProvider.notifier).toggle();
+      await c.play(track);
+    }
+
+    final Widget action = switch (j?.state) {
+      null || JobState.failed => IconButton(
+        tooltip: !ready
+            ? 'Finish the one-time setup first'
+            : j == null
+            ? 'Download to your library'
+            : 'Try the download again',
+        icon: Icon(j == null ? Icons.download_rounded : Icons.refresh_rounded, color: t.textDim),
+        onPressed: () => c.download(track),
+      ),
+      JobState.queued => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Text('Queued', style: TextStyle(color: t.textDim, fontSize: 12.5)),
+      ),
+      JobState.working => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(j!.stage, style: TextStyle(color: t.textDim, fontSize: 12.5)),
+            const SizedBox(width: 10),
+            const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+          ],
+        ),
+      ),
+      JobState.done => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Tooltip(
+          message: 'In your library',
+          child: Icon(Icons.check_circle_rounded, color: t.accent, size: 20),
+        ),
+      ),
+    };
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(t.radius * .7),
+      onTap: play,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(t.radius * .6),
+              child: SizedBox.square(
+                dimension: 48,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    track.cover.isEmpty
+                        ? const Artwork(path: null, size: 48, radius: 0)
+                        : Image.network(
+                            track.cover,
+                            fit: BoxFit.cover,
+                            cacheWidth: 144,
+                            errorBuilder: (_, _, _) => const Artwork(path: null, size: 48, radius: 0),
+                          ),
+                    if (loading || isCurrent)
+                      ColoredBox(
+                        color: Colors.black.withValues(alpha: .55),
+                        child: Center(
+                          child: loading
+                              ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                              : LiveBars(color: t.accent, playing: now.$2, size: 16),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: isCurrent ? t.accent : t.text, fontWeight: FontWeight.w600, fontSize: 15),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    problem ?? (loading ? (state.installing.isNotEmpty ? 'First-time setup: ${state.installing}' : 'Getting ready to play…') : sub),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: problem != null ? t.accent : t.textDim, fontSize: 12.5),
+                  ),
+                ],
+              ),
+            ),
+            if (track.duration > 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text(fmt(Duration(seconds: track.duration.round())), style: t.mono(12)),
+              ),
+            action,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Settings → Online: where downloads go, and the tools that do the work.
+class OnlineSettings extends ConsumerWidget {
+  const OnlineSettings({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(onlineProvider);
+    final c = ref.read(onlineProvider.notifier);
+    final tools = s.tools;
+    final busy = s.installing.isNotEmpty;
+    return Column(
+      children: [
+        ListTile(
+          leading: const Icon(Icons.folder_outlined),
+          title: const Text('Download folder'),
+          subtitle: Text(c.downloadDir),
+          trailing: TextButton(
+            onPressed: () async {
+              // ignore: deprecated_member_use
+              final dir = await FilePicker.getDirectoryPath(dialogTitle: 'Where to save downloads');
+              if (dir != null) await c.setDownloadDir(dir);
+            },
+            child: const Text('Change'),
+          ),
+        ),
+        ListTile(
+          leading: const Icon(Icons.build_outlined),
+          title: Text(Platform.isAndroid ? 'Online engine (yt-dlp)' : 'yt-dlp and ffmpeg'),
+          subtitle: Text(
+            busy
+                ? s.installing
+                : s.installError.isNotEmpty
+                ? s.installError
+                : tools == null
+                ? 'Checking…'
+                : tools.ready
+                ? 'Installed. These play and download online songs. If online songs stop working, update yt-dlp.'
+                : Platform.isAndroid
+                ? 'Off. Turn it on to search, play and download songs online.'
+                : 'Not installed. Needed to play and download online songs.',
+          ),
+          trailing: busy
+              ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2.5))
+              : TextButton(
+                  onPressed: () => c.install(update: tools?.ready ?? false),
+                  child: Text(
+                    tools?.ready ?? false
+                        ? 'Update'
+                        : Platform.isAndroid
+                        ? 'Turn on'
+                        : 'Install',
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+}

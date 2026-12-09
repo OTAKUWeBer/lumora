@@ -1,5 +1,8 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import '../../online/controller.dart';
+import '../../online/models.dart' show onlineSupported;
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -49,7 +52,7 @@ class LibraryScreen extends ConsumerWidget {
       return EmptyState(
         art: 'empty_library',
         title: 'Lumora needs to see your music',
-        body: 'Allow access to audio files so Lumora can find the songs on this phone. Nothing leaves the device.',
+        body: 'Allow access to audio files so Lumora can find the songs on this phone.',
         action: FilledButton(onPressed: () => requestMusicAccess(ref), child: const Text('Allow access')),
       );
     }
@@ -57,7 +60,7 @@ class LibraryScreen extends ConsumerWidget {
       return EmptyState(
         art: 'empty_library',
         title: scanning ? 'Reading your music…' : 'Your library is empty',
-        body: scanning ? '${scan.done} of ${scan.total} songs' : 'Point Lumora at a folder of music. Everything stays on this device.',
+        body: scanning ? '${scan.done} of ${scan.total} songs' : 'Point Lumora at a folder of music, or find a song in the Online tab.',
         action: scanning ? null : FilledButton(onPressed: () => pickFolder(ref), child: const Text('Add music folder')),
       );
     }
@@ -120,15 +123,18 @@ class _Header extends ConsumerWidget {
             child: FittedBox(fit: BoxFit.scaleDown, child: Text(theme.heading('Library'), style: theme.display(40))),
           ),
           const SizedBox(width: 14),
-          Flexible(
+          Expanded(
             child: Text(
-              scanning ? 'scanning ${s.done}/${s.total}' : '$count songs',
+              scanning
+                  ? 'scanning ${s.done}/${s.total}'
+                  : count == 1
+                  ? '1 song'
+                  : '$count songs',
               style: theme.mono(13),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          const Spacer(),
           IconButton(
             tooltip: 'Refresh library',
             onPressed: scanning ? null : () => ref.read(scanProvider.notifier).rescan(),
@@ -193,6 +199,8 @@ class _SearchBarState extends ConsumerState<_SearchBar> {
                       icon: Icon(Icons.close_rounded, color: t.textDim, size: 20),
                       onPressed: _clear,
                     )
+                  : MediaQuery.sizeOf(context).width < 700
+                  ? null // a keyboard shortcut means nothing on a phone
                   : Padding(
                       padding: const EdgeInsets.only(right: 14),
                       child: Center(
@@ -222,8 +230,22 @@ class _Results extends ConsumerWidget {
         .toList();
 
     if (songs.isEmpty && albums.isEmpty) {
+      final typed = ref.read(libraryQueryProvider).trim();
       return Center(
-        child: Text('Nothing matches “$query”', style: TextStyle(color: t.textDim)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Nothing in your library matches “$typed”', style: TextStyle(color: t.textDim)),
+            if (onlineSupported) ...[
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () => ref.read(openOnlineProvider.notifier).state = typed,
+                icon: const Icon(Icons.public_rounded, size: 18),
+                label: const Text('Search online instead'),
+              ),
+            ],
+          ],
+        ),
       );
     }
     // Songs first: with the phone keyboard open there is only room for a few rows,

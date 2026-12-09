@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/player.dart';
+import '../../core/volume.dart';
 import '../../widgets/live_bars.dart';
 import '../../theme/theme_controller.dart';
 import '../../widgets/art.dart';
@@ -97,6 +98,10 @@ class MiniPlayer extends ConsumerWidget {
                             icon: Icon(Icons.skip_next_rounded, color: t.text),
                             onPressed: p.next,
                           ),
+                          if (MediaQuery.sizeOf(context).width >= 760) ...[
+                            const SizedBox(width: 8),
+                            VolumeControl(theme: t, width: 110),
+                          ],
                         ],
                       ),
                     ),

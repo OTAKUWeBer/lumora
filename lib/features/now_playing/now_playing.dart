@@ -6,6 +6,8 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/player.dart';
+import '../../core/volume.dart';
+import '../../online/controller.dart';
 import '../../core/pulse.dart';
 import '../../data/db.dart';
 import '../../data/providers.dart';
@@ -57,7 +59,7 @@ class _NowPlayingState extends ConsumerState<NowPlayingScreen> {
 
     final record = _SpinRecord(track: track, playing: s.playing);
     final info = _Info(track: track, theme: t);
-    final controls = _Controls(state: s, theme: t);
+    final controls = _Controls(state: s, theme: t, wide: wide);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -80,21 +82,26 @@ class _NowPlayingState extends ConsumerState<NowPlayingScreen> {
                     _TopBar(theme: t, lyrics: _lyrics, onLyrics: () => setState(() => _lyrics = !_lyrics)),
                     Expanded(
                       child: wide
-                          ? Row(
-                              children: [
-                                Expanded(child: Center(child: record)),
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(right: 48),
-                                    child: _lyrics
-                                        ? LyricsView(track: track)
-                                        : Column(
-                                            mainAxisAlignment: MainAxisAlignment.center,
-                                            children: [info, const SizedBox(height: 28), controls],
-                                          ),
+                          // Desktop: record on the left; title (and lyrics) on the right;
+                          // every control in one bar along the bottom.
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 48),
+                              child: Row(
+                                children: [
+                                  Expanded(child: Center(child: record)),
+                                  const SizedBox(width: 40),
+                                  Expanded(
+                                    child: Column(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        if (_lyrics) const SizedBox(height: 8),
+                                        info,
+                                        if (_lyrics) ...[const SizedBox(height: 8), Expanded(child: LyricsView(track: track))],
+                                      ],
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             )
                           : Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -109,23 +116,16 @@ class _NowPlayingState extends ConsumerState<NowPlayingScreen> {
                                     ),
                                   ),
                                   info,
-                                  const SizedBox(height: 18),
-                                  controls,
-                                  const SizedBox(height: 24),
                                 ],
                               ),
                             ),
                     ),
-                    if (wide && _lyrics)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(48, 0, 48, 24),
-                        child: Row(
-                          children: [
-                            Expanded(child: info),
-                            Expanded(child: controls),
-                          ],
-                        ),
+                    Padding(
+                      padding: wide ? const EdgeInsets.fromLTRB(40, 8, 40, 20) : const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                      child: Center(
+                        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1100), child: controls),
                       ),
+                    ),
                   ],
                 ),
               ),
@@ -177,11 +177,12 @@ class _Info extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final live = ref.watch(tracksProvider).value?.firstWhere((x) => x.id == track.id, orElse: () => track) ?? track;
+    final online = onlineFor(track.path);
     return Row(
       children: [
         Expanded(
           child: AnimatedSwitcher(
-          layoutBuilder: (cur, prev) => Stack(alignment: Alignment.centerLeft, children: [...prev, ?cur]),
+            layoutBuilder: (cur, prev) => Stack(alignment: Alignment.centerLeft, children: [...prev, ?cur]),
             duration: const Duration(milliseconds: 400),
             transitionBuilder: (c, a) => FadeTransition(
               opacity: a,
@@ -206,11 +207,39 @@ class _Info extends ConsumerWidget {
             ),
           ),
         ),
-        IconButton(
-          iconSize: 26,
-          icon: Icon(live.favorite ? Icons.favorite : Icons.favorite_border, color: live.favorite ? theme.accent : theme.textDim),
-          onPressed: () => ref.read(dbProvider).toggleFavorite(live),
-        ).animate(key: ValueKey(live.favorite)).scale(begin: const Offset(.7, .7), duration: 300.ms, curve: Curves.easeOutBack),
+        if (online != null)
+          // A streamed song is not in the library, so it can't be a favourite yet:
+          // offer to keep it instead.
+          Builder(
+            builder: (context) {
+              final job = ref.watch(onlineProvider.select((s) => s.jobs[online.url]));
+              return switch (job?.state) {
+                JobState.done => Tooltip(
+                  message: 'In your library',
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Icon(Icons.check_circle_rounded, color: theme.accent, size: 26),
+                  ),
+                ),
+                JobState.queued || JobState.working => const Padding(
+                  padding: EdgeInsets.all(11),
+                  child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2.5)),
+                ),
+                _ => IconButton(
+                  iconSize: 26,
+                  tooltip: 'Download to your library',
+                  icon: Icon(Icons.download_rounded, color: theme.textDim),
+                  onPressed: () => ref.read(onlineProvider.notifier).download(online),
+                ),
+              };
+            },
+          )
+        else
+          IconButton(
+            iconSize: 26,
+            icon: Icon(live.favorite ? Icons.favorite : Icons.favorite_border, color: live.favorite ? theme.accent : theme.textDim),
+            onPressed: () => ref.read(dbProvider).toggleFavorite(live),
+          ).animate(key: ValueKey(live.favorite)).scale(begin: const Offset(.7, .7), duration: 300.ms, curve: Curves.easeOutBack),
       ],
     );
   }
@@ -219,9 +248,12 @@ class _Info extends ConsumerWidget {
 /// Dragging previews the time and seeks once on release, instead of firing a seek
 /// for every pixel (which makes libmpv stutter). Only this bar rebuilds on position ticks.
 class _SeekBar extends ConsumerStatefulWidget {
-  const _SeekBar({required this.duration, required this.theme});
+  const _SeekBar({required this.duration, required this.theme, this.inline = false});
   final Duration duration;
   final LumoraTheme theme;
+
+  /// Times on either side of the bar (desktop) instead of underneath it.
+  final bool inline;
 
   @override
   ConsumerState<_SeekBar> createState() => _SeekBarState();
@@ -238,6 +270,28 @@ class _SeekBarState extends ConsumerState<_SeekBar> {
     final shown = _drag ?? live.inMilliseconds.toDouble();
     final pos = Duration(milliseconds: shown.clamp(0, max).round());
     final left = dur - pos;
+    final slider = Slider(
+      value: shown.clamp(0, max),
+      max: max,
+      onChanged: (v) => setState(() => _drag = v),
+      onChangeEnd: (v) {
+        ref.read(playerProvider.notifier).seek(Duration(milliseconds: v.round()));
+        setState(() => _drag = null);
+      },
+    );
+    final remaining = '-${fmt(left.isNegative ? Duration.zero : left)}';
+    if (widget.inline) {
+      return Row(
+        children: [
+          SizedBox(
+            width: 52,
+            child: Text(fmt(pos), textAlign: TextAlign.right, style: widget.theme.mono(12)),
+          ),
+          Expanded(child: slider),
+          SizedBox(width: 52, child: Text(remaining, style: widget.theme.mono(12))),
+        ],
+      );
+    }
     return Column(
       children: [
         Slider(
@@ -264,46 +318,87 @@ class _SeekBarState extends ConsumerState<_SeekBar> {
   }
 }
 
+/// The control bar. Desktop: seek bar across the bottom, then shuffle/repeat on the
+/// left, transport in the middle and volume on the right. Phone: stacked, with the
+/// volume slider as the last row.
 class _Controls extends ConsumerWidget {
-  const _Controls({required this.state, required this.theme});
+  const _Controls({required this.state, required this.theme, required this.wide});
   final NowState state;
   final LumoraTheme theme;
+  final bool wide;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = ref.read(playerProvider.notifier);
+    final shuffle = IconButton(
+      tooltip: 'Shuffle',
+      icon: Icon(Icons.shuffle_rounded, color: state.shuffle ? theme.accent : theme.textDim),
+      onPressed: p.toggleShuffle,
+    );
+    final repeat = IconButton(
+      tooltip: 'Repeat',
+      icon: Icon(
+        state.repeat == RepeatMode2.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
+        color: state.repeat == RepeatMode2.off ? theme.textDim : theme.accent,
+      ),
+      onPressed: p.cycleRepeat,
+    );
+    final prev = IconButton(
+      tooltip: 'Previous',
+      iconSize: 34,
+      icon: Icon(Icons.skip_previous_rounded, color: theme.text),
+      onPressed: p.previous,
+    );
+    final next = IconButton(
+      tooltip: 'Next',
+      iconSize: 34,
+      icon: Icon(Icons.skip_next_rounded, color: theme.text),
+      onPressed: p.next,
+    );
+
+    if (wide) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _SeekBar(duration: state.duration, theme: theme, inline: true),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(child: Row(children: [shuffle, const SizedBox(width: 4), repeat])),
+              prev,
+              const SizedBox(width: 14),
+              PlayButton(playing: state.playing, size: 64, onTap: p.toggle),
+              const SizedBox(width: 14),
+              next,
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: VolumeControl(theme: theme, width: 140),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
     return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         _SeekBar(duration: state.duration, theme: theme),
-        const SizedBox(height: 12),
+        const SizedBox(height: 8),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            IconButton(
-              tooltip: 'Shuffle',
-              icon: Icon(Icons.shuffle_rounded, color: state.shuffle ? theme.accent : theme.textDim),
-              onPressed: p.toggleShuffle,
-            ),
-            IconButton(
-              iconSize: 34,
-              icon: Icon(Icons.skip_previous_rounded, color: theme.text),
-              onPressed: p.previous,
-            ),
-            PlayButton(playing: state.playing, size: 72, onTap: p.toggle),
-            IconButton(
-              iconSize: 34,
-              icon: Icon(Icons.skip_next_rounded, color: theme.text),
-              onPressed: p.next,
-            ),
-            IconButton(
-              tooltip: 'Repeat',
-              icon: Icon(
-                state.repeat == RepeatMode2.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
-                color: state.repeat == RepeatMode2.off ? theme.textDim : theme.accent,
-              ),
-              onPressed: p.cycleRepeat,
-            ),
+            shuffle,
+            prev,
+            PlayButton(playing: state.playing, size: 68, onTap: p.toggle),
+            next,
+            repeat,
           ],
+        ),
+        const SizedBox(height: 4),
+        LayoutBuilder(
+          builder: (_, c) => VolumeControl(theme: theme, width: (c.maxWidth - 72).clamp(80, 300).toDouble()),
         ),
       ],
     );
@@ -465,11 +560,17 @@ class _SpinRecordState extends ConsumerState<_SpinRecord> with SingleTickerProvi
                     child: AnimatedBuilder(
                       animation: _spin,
                       builder: (_, child) => Transform.rotate(angle: _spin.value * 2 * math.pi + _dragAngle, child: child),
-                      child: RepaintBoundary(child: _Record(size: size, art: widget.track.artPath, theme: t)),
+                      child: RepaintBoundary(
+                        child: _Record(size: size, art: widget.track.artPath, theme: t),
+                      ),
                     ),
                   ),
                 ),
-                _BeatGlow(theme: t, radius: t.radius * .7, child: _Sleeve(art: widget.track.artPath, size: sleeve, theme: t)),
+                _BeatGlow(
+                  theme: t,
+                  radius: t.radius * .7,
+                  child: _Sleeve(art: widget.track.artPath, size: sleeve, theme: t),
+                ),
               ],
             ),
           ),
@@ -491,7 +592,9 @@ class _BeatGlow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final art = RepaintBoundary(child: child);
-    if (!ref.watch(motionProvider) || !ref.watch(reactiveProvider)) return art;
+    if (!theme.beatSync || !ref.watch(motionProvider) || !ref.watch(reactiveProvider)) {
+      return art;
+    }
     final pulse = ref.watch(pulseProvider);
     // The blurred halo is painted once and cached; each beat only changes its
     // opacity and the scale, which the GPU composites without re-blurring.
@@ -510,7 +613,9 @@ class _BeatGlow extends ConsumerWidget {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            Positioned.fill(child: Opacity(opacity: (p.level * .75 + p.beat * .3).clamp(0.0, 1.0), child: halo)),
+            Positioned.fill(
+              child: Opacity(opacity: (p.level * .75 + p.beat * .3).clamp(0.0, 1.0), child: halo),
+            ),
             art,
           ],
         ),

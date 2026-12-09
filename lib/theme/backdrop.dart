@@ -52,6 +52,10 @@ class _ThemedBackdropState extends ConsumerState<ThemedBackdrop> with SingleTick
   }
   static final _still = ValueNotifier(PulseValue.zero);
 
+  /// Themes that don't follow the beat keep a steady mid level, so they look the
+  /// same as they do mid-song, just without the pulsing.
+  static final _calm = ValueNotifier(const PulseValue(.35, 0));
+
   void _sync(bool motion) {
     final run = widget.animate && motion;
     if (run && !_ticker.isActive) {
@@ -72,7 +76,11 @@ class _ThemedBackdropState extends ConsumerState<ThemedBackdrop> with SingleTick
   Widget build(BuildContext context) {
     final motion = ref.watch(motionProvider);
     _sync(motion);
-    final pulse = widget.animate && ref.watch(reactiveProvider) ? ref.watch(pulseProvider) : _still;
+    final pulse = !widget.animate
+        ? _still
+        : !widget.theme.beatSync || !ref.watch(reactiveProvider)
+        ? _calm
+        : ref.watch(pulseProvider);
     final t = widget.theme;
     return ColoredBox(
       color: t.bg,

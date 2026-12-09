@@ -1,9 +1,11 @@
+import 'dart:io';
 // Layout sweep: every theme × every screen × phone/desktop × normal/largest text.
 // Any overflow or exception fails the test with the exact combination.
 //
 //   flutter test integration_test/layout_test.dart -d windows --dart-define=LUMORA_TEST_MUSIC=<folder>
 import 'package:drift/drift.dart' show InsertMode;
 import 'package:flutter/material.dart';
+import 'package:lumora/core/paths.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,10 +26,14 @@ const musicDir = String.fromEnvironment('LUMORA_TEST_MUSIC');
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Never touch the real library, settings or caches of the Lumora on this machine.
+  dataDirOverride = '${Directory.systemTemp.path}${Platform.pathSeparator}lumora_it';
+  SharedPreferences.setPrefix('lumora_it.');
 
   testWidgets('no overflow anywhere', (t) async {
     MediaKit.ensureInitialized();
     final prefs = await SharedPreferences.getInstance();
+    await prefs.clear(); // every run starts from default settings (test keys only)
     await prefs.setBool('seeded_folders', true);
     await prefs.setBool('motion', false); // still frames: faster, and layout is what we test
     final c = ProviderContainer(overrides: [prefsProvider.overrideWithValue(prefs)]);

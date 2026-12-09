@@ -1,5 +1,5 @@
 name: lumora
-description: "Lumora — an offline music player. No ads, no accounts."
+description: "Lumora — a music player for your own files and online songs. No ads, no accounts."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+1
+version: 2.0.0+4
 
 environment:
   sdk: ^3.10.7
@@ -51,6 +51,7 @@ dependencies:
   crypto: ^3.0.8
   permission_handler: ^13.0.2
   ffi: ^2.2.0
+  http: ^1.6.0
 
 dev_dependencies:
   flutter_test:
@@ -135,15 +136,12 @@ flutter:
         - asset: assets/fonts/PermanentMarker.ttf
 
 flutter_launcher_icons:
-  image_path: assets/icons/app_icon.png
+  image_path: assets/art/app_icon.png
   android: true
-  adaptive_icon_background: "#161412"
-  adaptive_icon_foreground: assets/icons/app_icon_foreground.png
+  adaptive_icon_background: "#120d0d"
+  adaptive_icon_foreground: assets/art/app_icon_foreground.png
   min_sdk_android: 21
-  windows:
-    generate: true
-    image_path: assets/icons/app_icon.png
-    icon_size: 256
+  # The Windows icon is built by tool/process_art.py (clean shapes at small sizes).
 
 dependency_overrides:
   # 14.x build script breaks on AGP 8 (kotlin{} accessor without plugins{}).

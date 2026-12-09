@@ -170,6 +170,12 @@ void main() {
         File(p.join(d.path, 'song.Lrc')).writeAsStringSync('[00:01.00]hello');
         expect((await loadSidecarLyrics(song))?.lines.single.text, 'hello');
         expect(await loadLyrics(p.join(d.path, 'missing.mp3')), isNull);
+        // lyrics/ subfolder beside the song
+        final other = p.join(d.path, 'Ikimonogakari - ブルーバード.mp3');
+        File(other).writeAsBytesSync([1, 2, 3]);
+        Directory(p.join(d.path, 'lyrics')).createSync();
+        File(p.join(d.path, 'lyrics', 'Ikimonogakari - ブルーバード.lrc')).writeAsStringSync('[00:02.00]sora');
+        expect((await loadSidecarLyrics(other))?.lines.single.text, 'sora');
       } finally {
         d.deleteSync(recursive: true);
       }

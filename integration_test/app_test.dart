@@ -6,6 +6,7 @@ import 'package:drift/drift.dart' show InsertMode;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:lumora/core/paths.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,12 +41,16 @@ Future<void> waitForAccess(WidgetTester t) async {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Never touch the real library, settings or caches of the Lumora on this machine.
+  dataDirOverride = '${Directory.systemTemp.path}${Platform.pathSeparator}lumora_it';
+  SharedPreferences.setPrefix('lumora_it.');
 
   testWidgets('scan, play, now playing, lyrics, themes', (tester) async {
     expect(musicDir, isNotEmpty, reason: 'pass --dart-define=LUMORA_TEST_MUSIC=<folder>');
     MediaKit.ensureInitialized();
     await waitForAccess(tester);
     final prefs = await SharedPreferences.getInstance();
+    await prefs.clear(); // every run starts from default settings (test keys only)
     await prefs.setBool('seeded_folders', true);
     final c = ProviderContainer(overrides: [prefsProvider.overrideWithValue(prefs)]);
     final db = c.read(dbProvider);

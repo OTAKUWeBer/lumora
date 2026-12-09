@@ -1,9 +1,12 @@
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:isolate';
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
+import 'package:ffi/ffi.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'db.dart';
@@ -70,6 +73,9 @@ class _Parsed {
   final String? artist, album, albumArtist, genre, artPath;
   final int? trackNo, discNo, year;
   final int durationMs;
+
+  /// Android: our reader failed, ask the OS (main isolate, platform channel).
+  bool needsTags = false;
 }
 
 /// Walks the library folders, reads tags for new or changed files in a background isolate,
@@ -120,7 +126,8 @@ class LibraryScanner {
     const batch = 40;
     for (var i = 0; i < todo.length; i += batch) {
       final slice = todo.sublist(i, (i + batch).clamp(0, todo.length));
-      final parsed = await _parseInIsolate([for (final e in slice) (e.key, e.value)], artDir);
+      var parsed = await _parseInIsolate([for (final e in slice) (e.key, e.value)], artDir);
+      if (Platform.isAndroid) parsed = await _androidFill(parsed);
       await db.batch((b) {
         for (final t in parsed) {
           final row = TracksCompanion.insert(
@@ -181,6 +188,54 @@ class LibraryScanner {
     return out;
   }
 
+  static const _channel = MethodChannel('lumora/decode');
+
+  /// Android: for songs with no cover (or tags our reader can't parse), ask the phone.
+  /// MediaStore also finds folder art (cover.jpg, AlbumArt.jpg) that Android won't let
+  /// a music app read directly.
+  Future<List<_Parsed>> _androidFill(List<_Parsed> parsed) async {
+    final out = <_Parsed>[];
+    for (final t in parsed) {
+      if (t.artPath != null && !t.needsTags) {
+        out.add(t);
+        continue;
+      }
+      Map<Object?, Object?>? r;
+      try {
+        r = await _channel.invokeMapMethod<Object?, Object?>('meta', {'in': t.path, 'art': t.artPath == null});
+      } catch (_) {}
+      if (r == null) {
+        out.add(t);
+        continue;
+      }
+      String? str(String k) {
+        final v = r![k];
+        return v is String && v.trim().isNotEmpty ? v.trim() : null;
+      }
+
+      final art = r['art'];
+      final artPath = t.artPath ?? (art is Uint8List ? storeArt(art, artDir) : null);
+      final use = t.needsTags;
+      out.add(
+        _Parsed(
+          t.path,
+          t.modified,
+          (use ? str('title') : null) ?? t.title,
+          use ? str('artist') : t.artist,
+          use ? str('album') : t.album,
+          use ? str('albumArtist') : t.albumArtist,
+          use ? str('genre') : t.genre,
+          t.trackNo,
+          t.discNo,
+          t.year,
+          use ? (int.tryParse(str('durationMs') ?? '') ?? t.durationMs) : t.durationMs,
+          artPath,
+        ),
+      );
+    }
+    return out;
+  }
+
   /// Deletes cached covers no song points at any more.
   Future<void> _pruneArt() async {
     final dir = Directory(artDir);
@@ -196,32 +251,42 @@ class LibraryScanner {
 
 /// Top-level on purpose: a closure created inside a method would capture the scanner
 /// (and its database connection), which cannot be sent to another isolate.
-Future<List<_Parsed>> _parseInIsolate(List<(String, int)> files, String artDir) =>
-    Isolate.run(() => [for (final (path, modified) in files) _parse(path, modified, artDir)]);
+Future<List<_Parsed>> _parseInIsolate(List<(String, int)> files, String artDir) => Isolate.run(() {
+  final covers = <String, String?>{};
+  return [for (final (path, modified) in files) _parse(path, modified, artDir, covers)];
+});
 
-_Parsed _parse(String path, int modified, String artDir) {
+/// Saves cover bytes once, keyed by content, so identical art is stored once and
+/// per-song art stays per-song. Returns the cached file's path.
+String? storeArt(List<int> bytes, String artDir) {
+  if (bytes.length < 64) return null;
+  final png = bytes[0] == 0x89 && bytes[1] == 0x50;
+  final f = File(p.join(artDir, '${md5.convert(bytes)}.${png ? 'png' : 'jpg'}'));
+  try {
+    if (!f.existsSync()) {
+      f.parent.createSync(recursive: true);
+      // Write then rename, so a crash never leaves a half-written cover behind.
+      final tmp = File('${f.path}.part')..writeAsBytesSync(bytes, flush: true);
+      tmp.renameSync(f.path);
+    }
+    return f.path;
+  } catch (_) {
+    return null;
+  }
+}
+
+_Parsed _parse(String path, int modified, String artDir, Map<String, String?> covers) {
   final fallbackTitle = p.basenameWithoutExtension(path);
+  String? clean(String? s) => (s == null || s.trim().isEmpty) ? null : s.trim();
+  String? folder() => covers.putIfAbsent(p.dirname(path), () => _folderCover(p.dirname(path), artDir));
   try {
     final m = readMetadata(File(path), getImage: true);
     String? artPath;
     if (m.pictures.isNotEmpty) {
-      // The song's own cover: prefer the front cover, keyed by the image bytes so
-      // identical art is stored once and per-song art stays per-song.
       final pic = m.pictures.firstWhere((x) => x.pictureType == PictureType.coverFront, orElse: () => m.pictures.first);
-      final key = md5.convert(pic.bytes).toString();
-      final ext = pic.mimetype.contains('png') ? 'png' : 'jpg';
-      final f = File(p.join(artDir, '$key.$ext'));
-      if (!f.existsSync()) {
-        f.parent.createSync(recursive: true);
-        // Write then rename, so a crash never leaves a half-written cover behind.
-        final tmp = File('${f.path}.part')..writeAsBytesSync(pic.bytes, flush: true);
-        tmp.renameSync(f.path);
-      }
-      artPath = f.path;
-    } else {
-      artPath = _folderCover(path);
+      artPath = storeArt(pic.bytes, artDir);
     }
-    String? clean(String? s) => (s == null || s.trim().isEmpty) ? null : s.trim();
+    artPath ??= folder() ?? (Platform.isWindows ? _windowsCover(path, artDir) : null);
     return _Parsed(
       path,
       modified,
@@ -237,14 +302,104 @@ _Parsed _parse(String path, int modified, String artDir) {
       artPath,
     );
   } catch (_) {
-    return _Parsed(path, modified, fallbackTitle, null, null, null, null, null, null, null, 0, _folderCover(path));
+    // Lumora's tag reader doesn't know this format (WMA, raw AAC, ...): ask the OS.
+    final w = Platform.isWindows ? _windowsTags(path) : null;
+    final art = folder() ?? (Platform.isWindows ? _windowsCover(path, artDir) : null);
+    return _Parsed(
+      path,
+      modified,
+      clean(w?[0]) ?? fallbackTitle,
+      clean(w?[1]),
+      clean(w?[2]),
+      clean(w?[3]),
+      null,
+      null,
+      null,
+      null,
+      int.tryParse(w?[4] ?? '') ?? 0,
+      art,
+    )..needsTags = !Platform.isWindows;
   }
 }
 
-String? _folderCover(String trackPath) {
-  for (final n in const ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'front.jpg', 'album.jpg']) {
-    final f = File(p.join(p.dirname(trackPath), n));
-    if (f.existsSync()) return f.path;
+/// A cover image next to the songs (cover.jpg, Folder.jpg, AlbumArt_..._Large.jpg, ...),
+/// copied into Lumora's own art cache. Names are matched case-insensitively, and only a
+/// file we can actually read counts (Android lists photos it won't let a music app open).
+String? _folderCover(String dir, String artDir) {
+  final List<File> images;
+  try {
+    images = [
+      for (final e in Directory(dir).listSync(followLinks: false))
+        if (e is File && RegExp(r'\.(jpe?g|png)$', caseSensitive: false).hasMatch(e.path)) e,
+    ];
+  } catch (_) {
+    return null;
+  }
+  int rank(File f) {
+    final n = p.basenameWithoutExtension(f.path).toLowerCase();
+    const names = ['cover', 'folder', 'front', 'album', 'albumartsmall'];
+    final i = names.indexOf(n);
+    if (i >= 0) return i;
+    if (n.startsWith('albumart') && n.endsWith('large')) return 0;
+    if (n.startsWith('albumart') || n.startsWith('cover')) return 6;
+    return -1;
+  }
+
+  final ranked = images.where((f) => rank(f) >= 0).toList()..sort((a, b) => rank(a) - rank(b));
+  for (final f in ranked) {
+    try {
+      final bytes = f.readAsBytesSync();
+      if (bytes.length > 64 && bytes.length < 30 * 1024 * 1024) return storeArt(bytes, artDir);
+    } catch (_) {}
   }
   return null;
+}
+
+typedef _TagsC = ffi.Int32 Function(ffi.Pointer<Utf16>, ffi.Pointer<Utf16>, ffi.Int32);
+typedef _TagsDart = int Function(ffi.Pointer<Utf16>, ffi.Pointer<Utf16>, int);
+
+_TagsDart? _native(String name) {
+  try {
+    return ffi.DynamicLibrary.executable().lookupFunction<_TagsC, _TagsDart>(name);
+  } catch (_) {
+    return null; // running under a host that isn't Lumora's own runner (unit tests)
+  }
+}
+
+/// title, artist, album, album artist, duration ms, from Windows' own tag handlers.
+List<String>? _windowsTags(String path) {
+  final f = _native('lumora_shell_tags');
+  if (f == null) return null;
+  const cap = 4096;
+  final a = path.toNativeUtf16(), out = calloc<ffi.Uint16>(cap).cast<Utf16>();
+  try {
+    if (f(a, out, cap) != 0) return null;
+    final parts = out.toDartString().split('\t');
+    return parts.length == 5 ? parts : null;
+  } finally {
+    calloc
+      ..free(a)
+      ..free(out);
+  }
+}
+
+/// The cover Windows Explorer would show for the file, if it has one.
+String? _windowsCover(String path, String artDir) {
+  final f = _native('lumora_shell_cover');
+  if (f == null) return null;
+  final tmp = p.join(Directory.systemTemp.path, 'lumora_cover_${Isolate.current.hashCode}_${path.hashCode}.png');
+  final a = path.toNativeUtf16(), b = tmp.toNativeUtf16();
+  try {
+    if (f(a, b, 600) != 0) return null;
+    return storeArt(File(tmp).readAsBytesSync(), artDir);
+  } catch (_) {
+    return null;
+  } finally {
+    calloc
+      ..free(a)
+      ..free(b);
+    try {
+      File(tmp).deleteSync();
+    } catch (_) {}
+  }
 }

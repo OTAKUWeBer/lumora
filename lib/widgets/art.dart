@@ -36,30 +36,27 @@ class Artwork extends StatelessWidget {
   }
 }
 
+/// Shown when a song has no cover anywhere: a music-note logo in the theme's colours.
 class _Blank extends StatelessWidget {
   const _Blank(this.t);
   final LumoraTheme t;
 
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: t.surfaceAlt,
-    child: FractionallySizedBox(
-      widthFactor: .42,
-      heightFactor: .42,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: t.bg,
-          border: Border.all(color: t.textDim.withValues(alpha: .4), width: 1),
-        ),
-        child: Center(
-          child: FractionallySizedBox(
-            widthFactor: .28,
-            heightFactor: .28,
-            child: DecoratedBox(
-              decoration: BoxDecoration(shape: BoxShape.circle, color: t.accent),
-            ),
-          ),
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color.alphaBlend(t.accent.withValues(alpha: .22), t.surfaceAlt), t.surfaceAlt],
+      ),
+    ),
+    child: LayoutBuilder(
+      builder: (_, c) => Center(
+        child: Icon(
+          Icons.music_note_rounded,
+          size: c.biggest.shortestSide * .46,
+          color: t.accent.withValues(alpha: .85),
+          semanticLabel: 'No cover',
         ),
       ),
     ),

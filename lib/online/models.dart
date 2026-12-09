@@ -1,0 +1,80 @@
+import 'dart:async';
+import 'dart:io';
+
+import '../core/paths.dart';
+
+/// A song found online, before it is downloaded.
+class OnlineTrack {
+  const OnlineTrack({
+    required this.url,
+    required this.title,
+    required this.artist,
+    required this.album,
+    required this.duration,
+    required this.cover,
+    required this.videoId,
+  });
+
+  /// Where the track was found: a Spotify or YouTube link.
+  final String url;
+  final String title;
+
+  /// Artists, joined with ", ".
+  final String artist;
+  final String album;
+  final double duration;
+
+  /// Square cover image to embed, or '' to keep the video's thumbnail.
+  final String cover;
+
+  /// YouTube Music id, or '' for a Spotify track that is matched at download time.
+  final String videoId;
+}
+
+class OnlineList {
+  const OnlineList(this.name, this.tracks);
+  final String name;
+  final List<OnlineTrack> tracks;
+}
+
+class Tools {
+  const Tools({required this.ytDlp, required this.ffmpeg});
+  final bool ytDlp;
+  final bool ffmpeg;
+
+  /// Phones have no ffmpeg: songs are saved there as the service sends them (.m4a).
+  bool get ready => ytDlp && (ffmpeg || Platform.isAndroid);
+}
+
+/// An error whose message can be shown to the user as it is.
+class FriendlyError implements Exception {
+  const FriendlyError(this.message, {this.code = ''});
+  final String message;
+
+  /// 'MISSING' when a program was not found, 'TIMEOUT' when it took too long.
+  final String code;
+
+  @override
+  String toString() => message;
+}
+
+String errorText(Object error) {
+  if (error is FriendlyError) return error.message;
+  if (error is TimeoutException) {
+    return 'That took too long. Check the connection and try again.';
+  }
+  if (error is SocketException) {
+    return 'Could not reach the service. Check the connection.';
+  }
+  return 'Something went wrong: $error';
+}
+
+/// yt-dlp and ffmpeg only exist for desktop systems.
+final bool isDesktop = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
+/// Where the Online section exists: desktops run yt-dlp themselves, Android has it built in.
+final bool onlineSupported = isDesktop || Platform.isAndroid;
+
+Future<String> appDataDir() => dataDir();
+Future<String> tempDir() async => Directory.systemTemp.path;
+Future<bool> exists(String path) => FileSystemEntity.type(path).then((type) => type != FileSystemEntityType.notFound);

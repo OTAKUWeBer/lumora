@@ -70,6 +70,20 @@ class LumoraTheme {
   /// The animated background.
   final Scene scene;
 
+  /// Whether this theme's background and glow move with the beat. Only themes whose
+  /// look is about sound or nightlife (meters, equalizers, neon, terminals, disco, a
+  /// flaring corona) do; calm and organic themes keep their own steady motion,
+  /// because pulsing petals, dust or water looks wrong.
+  bool get beatSync => const {
+    Scene.vuBars, // Cassette: VU meters
+    Scene.pixelBars, // Pocket: 8-bit equalizer
+    Scene.grid, // Synthwave grid
+    Scene.asciiRain, // Terminal, Amber CRT
+    Scene.sunburst, // '70s disco
+    Scene.bubbles, // Y2K pop
+    Scene.corona, // Eclipse
+  }.contains(scene);
+
   bool get isDark => brightness == Brightness.dark;
   BorderRadius get borderRadius => BorderRadius.circular(radius);
   BorderSide get border => borderWidth > 0 ? BorderSide(color: textDim.withValues(alpha: .5), width: borderWidth) : BorderSide.none;

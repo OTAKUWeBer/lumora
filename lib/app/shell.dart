@@ -3,17 +3,27 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/player.dart';
+import '../core/volume.dart';
 import '../features/library/library_screen.dart';
 import '../features/now_playing/mini_player.dart';
 import '../features/now_playing/now_playing.dart';
 import '../features/playlists/playlists_screen.dart';
 import '../features/settings/settings_screen.dart';
+import '../online/controller.dart';
+import '../online/models.dart' show onlineSupported;
+import '../online/online_screen.dart';
 import '../theme/backdrop.dart';
 import '../theme/lumora_theme.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/brand.dart';
 
-const _tabs = [('Library', 'nav_library'), ('Playlists', 'nav_playlists'), ('Settings', 'nav_settings')];
+/// Online needs desktop-only tools, so phones don't get the section.
+final _tabs = [
+  ('Library', 'nav_library'),
+  ('Playlists', 'nav_playlists'),
+  if (onlineSupported) ('Online', 'nav_search'),
+  ('Settings', 'nav_settings'),
+];
 
 /// Desktop: sidebar + content + docked player. Phone: content + docked player + bottom bar.
 class Shell extends ConsumerStatefulWidget {
@@ -26,15 +36,25 @@ class Shell extends ConsumerStatefulWidget {
 class _ShellState extends ConsumerState<Shell> {
   int _index = 0;
 
-  Widget _page(int i) => switch (i) {
-    0 => const LibraryScreen(),
-    1 => const PlaylistsScreen(),
+  Widget _page(int i) => switch (_tabs[i].$1) {
+    'Library' => const LibraryScreen(),
+    'Playlists' => const PlaylistsScreen(),
+    'Online' => const OnlineScreen(),
     _ => const SettingsScreen(),
   };
 
   @override
   Widget build(BuildContext context) {
     final t = ref.watch(themeProvider);
+    // "Search online instead" from the library: open Online and run the search.
+    ref.listen(openOnlineProvider, (_, q) {
+      if (q == null) return;
+      ref.read(openOnlineProvider.notifier).state = null;
+      final i = _tabs.indexWhere((x) => x.$1 == 'Online');
+      if (i < 0) return;
+      ref.read(onlineProvider.notifier).search(q);
+      setState(() => _index = i);
+    });
     final wide = MediaQuery.sizeOf(context).width >= 900;
     final p = ref.read(playerProvider.notifier);
 
@@ -77,6 +97,9 @@ class _ShellState extends ConsumerState<Shell> {
         const SingleActivator(LogicalKeyboardKey.space, control: true): p.toggle,
         const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): p.next,
         const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): p.previous,
+        const SingleActivator(LogicalKeyboardKey.arrowUp, control: true): () => ref.read(volumeProvider.notifier).nudge(.05),
+        const SingleActivator(LogicalKeyboardKey.arrowDown, control: true): () => ref.read(volumeProvider.notifier).nudge(-.05),
+        const SingleActivator(LogicalKeyboardKey.keyM, control: true): () => ref.read(volumeProvider.notifier).toggleMute(),
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
           setState(() => _index = 0);
           WidgetsBinding.instance.addPostFrameCallback((_) => librarySearchFocus.requestFocus());
@@ -142,7 +165,7 @@ class _Sidebar extends StatelessWidget {
           const Spacer(),
           Padding(
             padding: const EdgeInsets.only(left: 10),
-            child: Text('Offline · no ads · yours', style: TextStyle(color: t.textDim.withValues(alpha: .7), fontSize: 11.5)),
+            child: Text('Your music · no ads · no account', style: TextStyle(color: t.textDim.withValues(alpha: .7), fontSize: 11.5)),
           ),
         ],
       ),

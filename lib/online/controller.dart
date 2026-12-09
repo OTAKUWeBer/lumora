@@ -1,0 +1,387 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:io';
+
+import 'package:drift/drift.dart' show InsertMode;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+
+import '../core/paths.dart';
+import '../core/player.dart';
+import '../data/db.dart';
+import '../data/providers.dart';
+import '../theme/theme_controller.dart';
+import 'models.dart';
+import 'online.dart';
+import 'tools.dart';
+
+enum JobState { queued, working, done, failed }
+
+class Job {
+  const Job(this.state, {this.stage = '', this.error = '', this.path});
+  final JobState state;
+  final String stage, error;
+
+  /// The saved file, once done.
+  final String? path;
+}
+
+class OnlineState {
+  const OnlineState({
+    this.tools,
+    this.installing = '',
+    this.installError = '',
+    this.query = '',
+    this.searching = false,
+    this.results = const [],
+    this.error = '',
+    this.jobs = const {},
+    this.loading = '',
+    this.playErrors = const {},
+  });
+
+  /// Url of the song being prepared for playing, or ''.
+  final String loading;
+
+  /// Why a song could not be played, by track url.
+  final Map<String, String> playErrors;
+
+  /// Null until checked.
+  final Tools? tools;
+
+  /// Progress text while yt-dlp and ffmpeg are being installed.
+  final String installing;
+  final String installError;
+  final String query;
+  final bool searching;
+  final List<OnlineTrack> results;
+  final String error;
+
+  /// Downloads by track url.
+  final Map<String, Job> jobs;
+
+  OnlineState copyWith({
+    Tools? tools,
+    String? installing,
+    String? installError,
+    String? query,
+    bool? searching,
+    List<OnlineTrack>? results,
+    String? error,
+    Map<String, Job>? jobs,
+    String? loading,
+    Map<String, String>? playErrors,
+  }) => OnlineState(
+    loading: loading ?? this.loading,
+    playErrors: playErrors ?? this.playErrors,
+    tools: tools ?? this.tools,
+    installing: installing ?? this.installing,
+    installError: installError ?? this.installError,
+    query: query ?? this.query,
+    searching: searching ?? this.searching,
+    results: results ?? this.results,
+    error: error ?? this.error,
+    jobs: jobs ?? this.jobs,
+  );
+}
+
+/// Online songs handed to the player, by the stream address it was given.
+final _streaming = <String, OnlineTrack>{};
+
+/// The online song behind a player track, or null for a file in the library.
+OnlineTrack? onlineFor(String path) => _streaming[path];
+
+/// Set to a query to open the Online section and search for it.
+final openOnlineProvider = StateProvider<String?>((_) => null);
+
+/// When a stream address stops working, read from its `expire` value (seconds since 1970).
+DateTime? streamExpiry(String url) {
+  final seconds = int.tryParse(Uri.tryParse(url)?.queryParameters['expire'] ?? '');
+  return seconds == null ? null : DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+}
+
+/// Whether a stream address still has at least two minutes left. One with no expiry counts as fresh.
+bool streamIsFresh(String url, {DateTime? now}) {
+  final until = streamExpiry(url);
+  return until == null || until.isAfter((now ?? DateTime.now()).add(const Duration(minutes: 2)));
+}
+
+final onlineProvider = NotifierProvider<OnlineController, OnlineState>(OnlineController.new);
+
+/// Where downloads are saved. Changeable in the Online screen.
+String defaultDownloadDir() {
+  if (Platform.isAndroid) return '/storage/emulated/0/Music/Lumora';
+  final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
+  return p.join(home, 'Music', 'Lumora');
+}
+
+class OnlineController extends Notifier<OnlineState> {
+  final _queue = Queue<OnlineTrack>();
+  bool _running = false;
+  int _searchId = 0;
+
+  @override
+  OnlineState build() {
+    Future.microtask(checkTools_);
+    // Keep one online song queued after the one playing, and renew a stream address that ran out.
+    ref.listen(playerProvider.select((s) => (s.current?.path, s.index, s.queue.length)), (_, _) {
+      _refreshIfExpired();
+      _queueNext(_playId);
+    });
+    ref.listen(playerProvider.select((s) => s.playing), (was, now) {
+      if (now && was == false) _refreshIfExpired();
+    });
+    return const OnlineState();
+  }
+
+  String get downloadDir => ref.read(prefsProvider).getString('download_dir') ?? defaultDownloadDir();
+  bool get withLyrics => ref.read(prefsProvider).getBool('download_lyrics') ?? true;
+
+  Future<void> setDownloadDir(String dir) async {
+    await ref.read(prefsProvider).setString('download_dir', dir);
+    state = state.copyWith();
+  }
+
+  Future<void> checkTools_() async {
+    if (!onlineSupported) return;
+    state = state.copyWith(tools: await checkTools());
+  }
+
+  Future<void>? _installing;
+
+  /// Installs yt-dlp and ffmpeg into Lumora's own folder. Calls made while one install
+  /// runs wait for that same install.
+  Future<void> install({bool update = false}) => _installing ??= () async {
+    state = state.copyWith(installing: 'Starting…', installError: '');
+    try {
+      await installTools((m) {
+        if (m.isNotEmpty) state = state.copyWith(installing: m);
+      }, update: update);
+      state = state.copyWith(installing: '', tools: await checkTools());
+    } catch (e) {
+      state = state.copyWith(installing: '', installError: errorText(e), tools: await checkTools());
+    } finally {
+      _installing = null;
+    }
+  }();
+
+  /// The first play or download sets the tools up by itself, then carries on.
+  Future<void> _ensureTools() async {
+    if (state.tools == null) await checkTools_();
+    if (!(state.tools?.ready ?? false)) await install();
+    if (!(state.tools?.ready ?? false)) {
+      throw FriendlyError(state.installError.isNotEmpty ? state.installError : 'The download tools could not be set up.', code: 'MISSING');
+    }
+  }
+
+  Future<void> search(String query) async {
+    // On a phone, online mode is off until the user turns it on: nothing is sent before that.
+    if (Platform.isAndroid && !(state.tools?.ready ?? false)) return;
+    final q = query.trim();
+    final id = ++_searchId;
+    if (q.isEmpty) {
+      state = state.copyWith(query: '', results: const [], error: '', searching: false);
+      return;
+    }
+    state = state.copyWith(query: q, searching: true, error: '');
+    try {
+      final found = await searchOnline(q);
+      if (id != _searchId) return; // a newer search replaced this one
+      state = state.copyWith(searching: false, results: found, error: found.isEmpty ? 'Nothing found for “$q”.' : '');
+      // Looking up a stream takes several seconds, most of all on a phone. Get the top
+      // results ready now, side by side, so that tapping one of them starts at once.
+      if (state.tools?.ytDlp ?? false) {
+        for (final r in found.where((r) => r.videoId.isNotEmpty).take(3)) {
+          unawaited(_stream(r.videoId).then((_) {}, onError: (_) {}));
+        }
+      }
+    } catch (e) {
+      if (id != _searchId) return;
+      state = state.copyWith(searching: false, results: const [], error: errorText(e));
+    }
+  }
+
+  int _playId = 0;
+
+  /// Stream addresses already looked up, by song id. Each is good for a few hours.
+  final _urls = <String, Future<String>>{};
+  final _urlOf = <String, String>{};
+
+  Future<String> _stream(String videoId) {
+    final known = _urlOf[videoId];
+    if (known != null && streamIsFresh(known)) return Future.value(known);
+    return _urls[videoId] ??= streamUrl(videoId)
+        .then((url) {
+          _urlOf[videoId] = url;
+          return url;
+        })
+        .whenComplete(() => _urls.remove(videoId));
+  }
+
+  /// A player track for an online song: stream address, cover, and the song's details.
+  Future<Track> _playable(OnlineTrack wanted) async {
+    final t = await resolveOnline(wanted);
+    final got = await Future.wait([_stream(t.videoId), cacheCover(t, await dataPath('online_art')).then((v) => v ?? '')]);
+    _streaming[got[0]] = t;
+    return Track(
+      id: -(t.videoId.hashCode.abs() + 1), // never a library row
+      path: got[0],
+      title: t.title,
+      artist: t.artist.isEmpty ? 'Unknown artist' : t.artist,
+      album: t.album.isEmpty ? 'Online' : t.album,
+      durationMs: (t.duration * 1000).round(),
+      artPath: got[1].isEmpty ? null : got[1],
+      fileModified: 0,
+      favorite: false,
+      playCount: 0,
+      addedAt: DateTime.now(),
+    );
+  }
+
+  /// Plays an online song straight away, without saving it. The results after it follow on.
+  Future<void> play(OnlineTrack wanted) async {
+    final id = ++_playId;
+    state = state.copyWith(loading: wanted.url, playErrors: {...state.playErrors}..remove(wanted.url));
+    try {
+      await _ensureTools();
+      if (id != _playId) return;
+      final track = await _playable(wanted);
+      if (id != _playId) return; // another song was chosen meanwhile
+      final at = state.results.indexWhere((r) => r.url == wanted.url);
+      _upNext
+        ..clear()
+        ..addAll(at < 0 ? const [] : state.results.skip(at + 1));
+      await ref.read(playerProvider.notifier).playQueue([track]);
+      if (id == _playId) state = state.copyWith(loading: '');
+    } catch (e) {
+      if (id != _playId) return;
+      state = state.copyWith(loading: '', playErrors: {...state.playErrors, wanted.url: errorText(e)});
+    }
+  }
+
+  final _upNext = Queue<OnlineTrack>();
+  bool _queueing = false;
+
+  /// When the song playing is online and the last in the queue, gets the next result ready behind it.
+  Future<void> _queueNext(int id) async {
+    if (_queueing || _upNext.isEmpty) return;
+    final ps = ref.read(playerProvider);
+    final cur = ps.current;
+    if (cur == null || onlineFor(cur.path) == null || ps.index != ps.queue.length - 1) return;
+    _queueing = true;
+    try {
+      for (var tries = 0; tries < 3 && _upNext.isNotEmpty && id == _playId; tries++) {
+        final next = _upNext.removeFirst();
+        try {
+          final track = await _playable(next);
+          if (id != _playId) return;
+          await ref.read(playerProvider.notifier).append(track);
+          return;
+        } catch (_) {
+          // That one can't be played: try the one after it.
+        }
+      }
+    } finally {
+      _queueing = false;
+    }
+  }
+
+  bool _refreshing = false;
+
+  /// A stream address stops working after a few hours. If the current song's has run out
+  /// (paused overnight, or queued long ago), get a new one and carry on from the same place.
+  Future<void> _refreshIfExpired() async {
+    if (_refreshing) return;
+    final player = ref.read(playerProvider.notifier);
+    final cur = ref.read(playerProvider).current;
+    if (cur == null) return;
+    final t = onlineFor(cur.path);
+    if (t == null || streamIsFresh(cur.path)) return;
+    _refreshing = true;
+    try {
+      final at = player.player.state.position;
+      _urlOf.remove(t.videoId);
+      final url = await _stream(t.videoId);
+      _streaming[url] = t;
+      await player.reopenCurrent(url, at: at);
+    } catch (_) {
+      // Left as it is: tapping the song again in Online starts it afresh.
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  void _set(String url, Job job) => state = state.copyWith(jobs: {...state.jobs, url: job});
+
+  /// Queues a download. One runs at a time, so the service is not hammered.
+  void download(OnlineTrack t) {
+    final job = state.jobs[t.url];
+    if (job != null && job.state != JobState.failed) return;
+    _set(t.url, const Job(JobState.queued));
+    _queue.add(t);
+    _pump();
+  }
+
+  void downloadAll() {
+    for (final t in state.results) {
+      download(t);
+    }
+  }
+
+  Future<void> _pump() async {
+    if (_running) return;
+    _running = true;
+    try {
+      while (_queue.isNotEmpty) {
+        final t = _queue.removeFirst();
+        _set(t.url, const Job(JobState.working, stage: 'Starting'));
+        try {
+          await _ensureTools();
+          final dir = downloadDir;
+          void stage(String s) => _set(t.url, Job(JobState.working, stage: s));
+          final path = Platform.isAndroid
+              ? await downloadOnPhone(t, [dir, p.join(await dataDir(), 'Downloads')], withLyrics: withLyrics, stage: stage)
+              : await downloadOnline(t, dir, withLyrics: withLyrics, stage: stage);
+          await _addToLibrary(p.dirname(path));
+          _set(t.url, Job(JobState.done, path: path));
+        } catch (e) {
+          final missing = e is FriendlyError && e.code == 'MISSING';
+          _set(t.url, Job(JobState.failed, error: errorText(e)));
+          if (missing) {
+            // No point trying the rest without the tools.
+            for (final rest in _queue) {
+              _set(rest.url, const Job(JobState.failed, error: 'yt-dlp or ffmpeg is missing.'));
+            }
+            _queue.clear();
+            await checkTools_();
+          }
+        }
+      }
+    } finally {
+      _running = false;
+    }
+  }
+
+  /// Makes sure the download folder is one of the library's folders, then rescans, so
+  /// the new song (with its cover and lyrics) shows up like any other.
+  Future<void> _addToLibrary(String dir) async {
+    final db = ref.read(dbProvider);
+    final folders = (await db.select(db.folders).get()).map((f) => f.path);
+    if (!folders.any((f) => p.equals(f, dir) || p.isWithin(f, dir))) {
+      await db.into(db.folders).insert(FoldersCompanion.insert(path: dir), mode: InsertMode.insertOrIgnore);
+    }
+    await ref.read(scanProvider.notifier).rescan();
+  }
+
+  /// The library row for a finished download.
+  Future<Track?> trackFor(String path) async {
+    final db = ref.read(dbProvider);
+    final rows = await (db.select(db.tracks)..where((t) => t.path.equals(path))).get();
+    if (rows.isNotEmpty) return rows.first;
+    final all = await db.select(db.tracks).get();
+    for (final t in all) {
+      if (p.equals(t.path, path)) return t;
+    }
+    return null;
+  }
+}
