@@ -41,7 +41,7 @@ dart run build_runner build --delete-conflicting-outputs --force-jit   # drift d
 flutter run -d windows        # or: -d linux, or an Android device
 flutter build apk --release
 flutter build windows --release
-"C:Program Files (x86)Inno Setup 6ISCC.exe" installerumora.iss   # Windows installer -> dist/
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\lumora.iss   # Windows installer -> dist\
 flutter build linux --release  # needs libmpv-dev
 ```
 
