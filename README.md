@@ -28,7 +28,7 @@
 Get the latest build from [Releases](../../releases):
 
 - **Android**: `Lumora-<version>-android.apk`. Allow installs from unknown sources, then open the file.
-- **Windows**: `Lumora-<version>-windows-x64.zip`. Unzip anywhere and run `lumora.exe`.
+- **Windows**: `Lumora-<version>-windows-x64-setup.exe` (installer, no admin needed), or the portable `Lumora-<version>-windows-x64.zip` (unzip and run `lumora.exe`).
 - **Linux**: build from source (below).
 
 ## Build from source
@@ -41,6 +41,7 @@ dart run build_runner build --delete-conflicting-outputs --force-jit   # drift d
 flutter run -d windows        # or: -d linux, or an Android device
 flutter build apk --release
 flutter build windows --release
+"C:Program Files (x86)Inno Setup 6ISCC.exe" installerumora.iss   # Windows installer -> dist/
 flutter build linux --release  # needs libmpv-dev
 ```
 
