@@ -54,14 +54,15 @@ flutter test        # unit tests
 - Text shown to people should be plain and honest about what the app does, especially anything that uses the internet.
 - New themes are welcome: add one in `lib/theme/lumora_theme.dart` and check it on a phone-sized window too.
 
-## Releases
+## Checks and releases
 
-Maintainers build releases with:
+Every push and pull request is checked automatically (`flutter analyze` and `flutter test`); see the **Check** workflow under Actions.
+
+Releases are built by GitHub, not on anyone's computer. A maintainer pushes a version tag:
 
 ```bash
-flutter build apk --release --split-per-abi
-flutter build apk --release
-flutter build windows --release
+git tag v2.1.0
+git push origin v2.1.0
 ```
 
-Android release builds are signed with a key that is not in the repository (`android/key.properties`). Without it a build still works and is signed with the debug key.
+The **Release** workflow then builds Android, Windows and Linux, and publishes them with checksums. The Android signing key is stored as an encrypted repository secret and is never part of the code. To try the build without publishing, run the Release workflow by hand from the Actions tab.

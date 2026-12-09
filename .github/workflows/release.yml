@@ -1,0 +1,177 @@
+name: Release
+
+# Push a tag like v2.1.0 and this builds Android, Windows and Linux and publishes them
+# as a GitHub release. "Run workflow" builds the same files without publishing, to try it out.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to stamp on the files (for example 2.1.0)
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.38.6
+
+jobs:
+  version:
+    name: Work out the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          TAG: ${{ github.ref_name }}
+          TYPED: ${{ inputs.version }}
+        run: |
+          v="${TYPED:-${TAG#v}}"
+          if ! echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$v' is not a version like 2.1.0"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  android:
+    name: Android
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      V: ${{ needs.version.outputs.version }}
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Set up the signing key
+        run: |
+          if [ -z "$ANDROID_KEYSTORE" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            if [ "${{ github.event_name }}" = "push" ]; then
+              echo "::error::The signing secrets ANDROID_KEYSTORE and ANDROID_KEY_PASSWORD are not set. A release must not go out signed with a debug key."; exit 1
+            fi
+            echo "::warning::No signing secrets: this trial build is signed with a debug key."
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE" | base64 --decode > android/lumora-release.jks
+          {
+            echo "storePassword=$ANDROID_KEY_PASSWORD"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+            echo "keyAlias=lumora"
+            echo "storeFile=../lumora-release.jks"
+          } > android/key.properties
+      - run: flutter pub get
+      - name: Build one APK for every device
+        run: |
+          flutter build apk --release --build-name "$V" --build-number "${{ github.run_number }}00"
+          mkdir -p out
+          cp build/app/outputs/flutter-apk/app-release.apk "out/Lumora-$V-android-universal.apk"
+      - name: Build an APK per kind of device
+        run: |
+          flutter build apk --release --split-per-abi --build-name "$V" --build-number "${{ github.run_number }}00"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "out/Lumora-$V-android-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "out/Lumora-$V-android-armv7.apk"
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk "out/Lumora-$V-android-x86_64.apk"
+      - name: Remove the signing key from the build machine
+        if: always()
+        run: rm -f android/lumora-release.jks android/key.properties
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: out/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    env:
+      V: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release --build-name "$env:V"
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out, stage | Out-Null
+          Copy-Item build\windows\x64\runner\Release stage\Lumora -Recurse
+          Compress-Archive -Path stage\Lumora -DestinationPath "out\Lumora-$env:V-windows-portable.zip"
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:V" installer\lumora.iss
+          Copy-Item "dist\Lumora-$env:V-windows-setup.exe" out\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux
+    needs: version
+    runs-on: ubuntu-22.04 # an older system, so the build also runs on newer ones
+    env:
+      V: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install what the Linux build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev mpv
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - run: flutter build linux --release --build-name "$V"
+      - name: Package
+        run: |
+          mkdir -p out stage
+          cp -r build/linux/x64/release/bundle "stage/Lumora-$V-linux-x64"
+          tar -C stage -czf "out/Lumora-$V-linux-x64.tar.gz" "Lumora-$V-linux-x64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    if: github.event_name == 'push'
+    needs: [version, android, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      V: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Checksums
+        run: cd files && sha256sum Lumora-* > "SHA256SUMS-$V.txt"
+      - name: Create the release, or add the files to one that exists
+        run: |
+          if gh release view "v$V" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "v$V" files/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "v$V" files/* --repo "$GITHUB_REPOSITORY" --title "Lumora $V" --generate-notes
+          fi
