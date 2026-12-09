@@ -1,0 +1,152 @@
+name: lumora
+description: "Lumora — an offline music player. No ads, no accounts."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.7
+
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # The following adds the Cupertino Icons font to your application.
+  # Use with the CupertinoIcons class for iOS style icons.
+  cupertino_icons: ^1.0.8
+  media_kit: ^1.2.6
+  media_kit_libs_audio: ^1.0.7
+  flutter_riverpod: 2.6.1
+  drift_flutter: ^0.3.1
+  path_provider: ^2.1.6
+  path: ^1.9.1
+  file_picker: ^13.6.0
+  flutter_animate: ^4.5.2
+  audio_service: ^0.18.19
+  smtc_windows: ^1.1.0
+  drift: ^2.34.4
+  shared_preferences: ^2.5.5
+  audio_metadata_reader: ^1.8.1
+  audio_service_mpris: ^1.0.0-beta.4
+  crypto: ^3.0.8
+  permission_handler: ^13.0.2
+  ffi: ^2.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+  drift_dev: ^2.34.0
+  build_runner: ^2.15.1
+  flutter_launcher_icons: ^0.14.4
+  integration_test:
+    sdk: flutter
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icons/
+  fonts:
+    - family: Plex
+      fonts:
+        - asset: assets/fonts/IBMPlexSans-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/IBMPlexSans-SemiBold.ttf
+          weight: 600
+    - family: PlexMono
+      fonts:
+        - asset: assets/fonts/IBMPlexMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexMono-Medium.ttf
+          weight: 500
+    - family: ArchivoWide
+      fonts:
+        - asset: assets/fonts/ArchivoWide-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/ArchivoWide-ExtraBold.ttf
+          weight: 800
+    - family: Atkinson
+      fonts:
+        - asset: assets/fonts/Atkinson-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Atkinson-Bold.ttf
+          weight: 700
+    - family: ChakraPetch
+      fonts:
+        - asset: assets/fonts/ChakraPetch-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/ChakraPetch-Medium.ttf
+          weight: 500
+    - family: YoungSerif
+      fonts:
+        - asset: assets/fonts/YoungSerif.ttf
+    - family: Gloock
+      fonts:
+        - asset: assets/fonts/Gloock.ttf
+    - family: VT323
+      fonts:
+        - asset: assets/fonts/VT323.ttf
+    - family: PressStart2P
+      fonts:
+        - asset: assets/fonts/PressStart2P.ttf
+    - family: Shrikhand
+      fonts:
+        - asset: assets/fonts/Shrikhand.ttf
+    - family: Orbitron
+      fonts:
+        - asset: assets/fonts/Orbitron.ttf
+    - family: CourierPrime
+      fonts:
+        - asset: assets/fonts/CourierPrime.ttf
+    - family: PermanentMarker
+      fonts:
+        - asset: assets/fonts/PermanentMarker.ttf
+
+flutter_launcher_icons:
+  image_path: assets/icons/app_icon.png
+  android: true
+  adaptive_icon_background: "#161412"
+  adaptive_icon_foreground: assets/icons/app_icon_foreground.png
+  min_sdk_android: 21
+  windows:
+    generate: true
+    image_path: assets/icons/app_icon.png
+    icon_size: 256
+
+dependency_overrides:
+  # 14.x build script breaks on AGP 8 (kotlin{} accessor without plugins{}).
+  permission_handler_android: 13.0.1
+  # smtc_windows 1.1.0 ships bindings generated with this exact version.
+  flutter_rust_bridge: 2.11.1

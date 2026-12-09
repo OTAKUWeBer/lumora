@@ -1,0 +1,300 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import 'package:audio_service/audio_service.dart' as svc;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart' hide Track;
+import 'package:smtc_windows/smtc_windows.dart';
+
+import '../data/db.dart';
+import '../data/providers.dart';
+
+enum RepeatMode2 { off, all, one }
+
+class NowState {
+  const NowState({
+    this.queue = const [],
+    this.index = -1,
+    this.playing = false,
+    this.shuffle = false,
+    this.repeat = RepeatMode2.off,
+    this.duration = Duration.zero,
+  });
+
+  final List<Track> queue;
+  final int index;
+  final bool playing, shuffle;
+  final RepeatMode2 repeat;
+  final Duration duration;
+
+  Track? get current => index >= 0 && index < queue.length ? queue[index] : null;
+
+  NowState copyWith({List<Track>? queue, int? index, bool? playing, bool? shuffle, RepeatMode2? repeat, Duration? duration}) => NowState(
+    queue: queue ?? this.queue,
+    index: index ?? this.index,
+    playing: playing ?? this.playing,
+    shuffle: shuffle ?? this.shuffle,
+    repeat: repeat ?? this.repeat,
+    duration: duration ?? this.duration,
+  );
+}
+
+final playerProvider = NotifierProvider<LumoraPlayer, NowState>(LumoraPlayer.new);
+
+/// Position ticks separately so only the scrubber and lyrics rebuild 10x a second.
+final positionProvider = StreamProvider<Duration>((ref) => ref.watch(playerProvider.notifier).player.stream.position);
+
+/// Holds the libmpv player (gapless) and mirrors it to the OS media controls.
+class LumoraPlayer extends Notifier<NowState> {
+  late final Player player;
+  final _subs = <StreamSubscription>[];
+  SMTCWindows? _smtc;
+  int? _countedId;
+
+  /// Media uri → track, so the queue always mirrors libmpv's real playlist order
+  /// (shuffle, add-next and moves all stay correct).
+  final _byUri = <String, Track>{};
+
+  /// libmpv hands paths back in its own spelling (`\\?\C:\…`, `//?/C:/…`, file:// uris).
+  static String key(String uri) {
+    var k = uri.replaceAll(r'\', '/');
+    if (k.startsWith('file://')) k = Uri.decodeFull(k.substring(7));
+    for (final pre in const ['//?/UNC/', '//?/', '//./']) {
+      if (k.startsWith(pre)) {
+        k = (pre == '//?/UNC/' ? '//' : '') + k.substring(pre.length);
+        break;
+      }
+    }
+    if (k.length > 2 && k[0] == '/' && k[2] == ':') k = k.substring(1); // /C:/x → C:/x
+    return Platform.isWindows ? k.toLowerCase() : k;
+  }
+
+  /// Set from main() on Android and Linux.
+  static svc.BaseAudioHandler? handler;
+
+  /// True once the Windows media-control bridge loaded.
+  static bool smtcReady = false;
+
+  @override
+  NowState build() {
+    player = Player(configuration: const PlayerConfiguration(title: 'Lumora'));
+    _configureMpv();
+    _subs
+      ..add(
+        player.stream.playing.listen((p) {
+          state = state.copyWith(playing: p);
+          _syncOs();
+        }),
+      )
+      ..add(
+        player.stream.playlist.listen((pl) {
+          final q = [for (final m in pl.medias) ?_byUri[key(m.uri)]];
+          final changedTrack = pl.index != state.index || q.length != state.queue.length;
+          state = state.copyWith(queue: q.length == pl.medias.length ? q : state.queue, index: pl.index);
+          if (changedTrack) _syncOs();
+        }),
+      )
+      ..add(
+        player.stream.duration.listen((d) {
+          state = state.copyWith(duration: d);
+          _syncOs();
+        }),
+      )
+      ..add(player.stream.completed.listen((_) => _syncOs()))
+      ..add(player.stream.error.listen(_onError))
+      ..add(player.stream.position.listen(_countPlay));
+    _initSmtc();
+    ref.onDispose(() {
+      for (final s in _subs) {
+        s.cancel();
+      }
+      _smtc?.dispose();
+      player.dispose();
+    });
+    return const NowState();
+  }
+
+  Future<void> _configureMpv() async {
+    final p = player.platform;
+    if (p is NativePlayer) {
+      await p.setProperty('gapless-audio', 'yes');
+      await p.setProperty('replaygain', 'album');
+      await p.setProperty('vid', 'no'); // never decode embedded cover streams as video
+      // A music player: never pick up song.lrc / cover.jpg / extra audio files as tracks.
+      await p.setProperty('sub-auto', 'no');
+      await p.setProperty('sid', 'no');
+      await p.setProperty('audio-file-auto', 'no');
+      await p.setProperty('cover-art-auto', 'no');
+    }
+  }
+
+  // ── commands ─────────────────────────────────────────────
+  Future<void> playQueue(List<Track> tracks, {int start = 0}) async {
+    if (tracks.isEmpty) return;
+    start = start.clamp(0, tracks.length - 1);
+    final medias = [for (final t in tracks) Media(t.path)];
+    _byUri
+      ..clear()
+      ..addAll({for (var i = 0; i < tracks.length; i++) key(medias[i].uri): tracks[i]});
+    state = state.copyWith(queue: tracks, index: start);
+    await player.open(Playlist(medias, index: start));
+    if (state.shuffle) await player.setShuffle(true);
+    _syncOs();
+  }
+
+  /// libmpv already moves past a song it can't open (deleted, moved, undecodable),
+  /// and stops cleanly if nothing in the queue plays, so errors are only logged.
+  /// (Verified by the integration test: [broken, good, other] lands on "good".)
+  void _onError(String e) => debugPrint('playback: $e');
+
+  Future<void> toggle() => player.playOrPause();
+  Future<void> next() => player.next();
+  Future<void> previous() async {
+    if (player.state.position > const Duration(seconds: 3)) return player.seek(Duration.zero);
+    return player.previous();
+  }
+
+  Future<void> seek(Duration d) async {
+    await player.seek(d);
+    _syncOs();
+  }
+
+  Future<void> jump(int i) => player.jump(i);
+
+  Future<void> toggleShuffle() async {
+    final s = !state.shuffle;
+    await player.setShuffle(s);
+    state = state.copyWith(shuffle: s);
+  }
+
+  Future<void> cycleRepeat() async {
+    final next = RepeatMode2.values[(state.repeat.index + 1) % 3];
+    await player.setPlaylistMode(switch (next) {
+      RepeatMode2.off => PlaylistMode.none,
+      RepeatMode2.all => PlaylistMode.loop,
+      RepeatMode2.one => PlaylistMode.single,
+    });
+    state = state.copyWith(repeat: next);
+  }
+
+  Future<void> addNext(Track t) async {
+    if (state.current == null) return playQueue([t]);
+    final m = Media(t.path);
+    _byUri[key(m.uri)] = t;
+    await player.add(m);
+    final last = player.state.playlist.medias.length - 1;
+    await player.move(last, state.index + 1); // the playlist stream updates the queue
+  }
+
+  /// Counts a play once 30 s (or half the song) has been heard.
+  void _countPlay(Duration pos) {
+    final t = state.current;
+    if (t == null) return;
+    // Repeat-one / replay from the start counts again.
+    if (_countedId == t.id && pos < const Duration(seconds: 1)) _countedId = null;
+    if (_countedId == t.id) return;
+    final need = state.duration.inMilliseconds > 0
+        ? Duration(milliseconds: (state.duration.inMilliseconds / 2).clamp(0, 30000).toInt())
+        : const Duration(seconds: 30);
+    if (pos >= need) {
+      _countedId = t.id;
+      ref.read(dbProvider).markPlayed(t.id);
+    }
+  }
+
+  // ── OS media controls ────────────────────────────────────
+  Future<void> _initSmtc() async {
+    if (!Platform.isWindows || !smtcReady) return;
+    _smtc = SMTCWindows(
+      config: const SMTCConfig(
+        playEnabled: true,
+        pauseEnabled: true,
+        nextEnabled: true,
+        prevEnabled: true,
+        stopEnabled: false,
+        fastForwardEnabled: false,
+        rewindEnabled: false,
+      ),
+    );
+    _subs.add(
+      _smtc!.buttonPressStream.listen((b) {
+        switch (b) {
+          case PressedButton.play:
+          case PressedButton.pause:
+            toggle();
+          case PressedButton.next:
+            next();
+          case PressedButton.previous:
+            previous();
+          default:
+            break;
+        }
+      }),
+    );
+  }
+
+  void _syncOs() {
+    final t = state.current;
+    if (t == null) return;
+    final art = t.artPath != null ? Uri.file(t.artPath!).toString() : null;
+    _smtc?.updateMetadata(
+      MusicMetadata(title: t.title, artist: t.artist, album: t.album, albumArtist: t.albumArtist ?? t.artist, thumbnail: art),
+    );
+    _smtc?.setPlaybackStatus(state.playing ? PlaybackStatus.playing : PlaybackStatus.paused);
+
+    final h = handler;
+    if (h != null) {
+      h.mediaItem.add(
+        svc.MediaItem(
+          id: t.path,
+          title: t.title,
+          artist: t.artist,
+          album: t.album,
+          duration: state.duration > Duration.zero ? state.duration : Duration(milliseconds: t.durationMs),
+          artUri: t.artPath != null ? Uri.file(t.artPath!) : null,
+        ),
+      );
+      h.playbackState.add(
+        h.playbackState.value.copyWith(
+          playing: state.playing,
+          processingState: svc.AudioProcessingState.ready,
+          controls: [
+            svc.MediaControl.skipToPrevious,
+            state.playing ? svc.MediaControl.pause : svc.MediaControl.play,
+            svc.MediaControl.skipToNext,
+          ],
+          systemActions: const {svc.MediaAction.seek},
+          androidCompactActionIndices: const [0, 1, 2],
+          updatePosition: player.state.position,
+          speed: state.playing ? 1.0 : 0.0,
+        ),
+      );
+    }
+  }
+}
+
+/// Android notification / lockscreen and Linux MPRIS bridge.
+class LumoraAudioHandler extends svc.BaseAudioHandler with svc.SeekHandler {
+  LumoraAudioHandler(this.container);
+  final ProviderContainer container;
+  LumoraPlayer get _p => container.read(playerProvider.notifier);
+
+  @override
+  Future<void> play() => _p.player.play();
+  @override
+  Future<void> pause() => _p.player.pause();
+  @override
+  Future<void> skipToNext() => _p.next();
+  @override
+  Future<void> skipToPrevious() => _p.previous();
+  @override
+  Future<void> seek(Duration position) => _p.seek(position);
+  @override
+  Future<void> stop() async {
+    await _p.player.pause();
+    playbackState.add(playbackState.value.copyWith(processingState: svc.AudioProcessingState.idle, playing: false));
+    await super.stop();
+  }
+}
