@@ -9,7 +9,7 @@ Play your own music, or find any song online. No ads, no accounts, no tracking.
 
 [**Download**](../../releases/latest) · [Features](#features) · [Build it yourself](#build-it-yourself) · [Contributing](CONTRIBUTING.md)
 
-![Lumora playing a song with synced lyrics](docs/screenshots/lyrics.png)
+![Lumora playing a song with synced lyrics](docs/images/lyrics.png)
 
 </div>
 
@@ -27,19 +27,19 @@ Play your own music, or find any song online. No ads, no accounts, no tracking.
 
 | Library | Now playing |
 |---|---|
-| ![Library](docs/screenshots/library.png) | ![Now playing](docs/screenshots/now-playing.png) |
+| ![Library](docs/images/library.png) | ![Now playing](docs/images/now-playing.png) |
 
 **Online: search, play or download**
 
-![Online search results](docs/screenshots/online.png)
+![Online search results](docs/images/online.png)
 
 **Themes**
 
-![Six of the themes](docs/screenshots/themes.png)
+![Six of the themes](docs/images/themes.png)
 
 **On a phone**
 
-![Lumora on a phone](docs/screenshots/phone.png)
+![Lumora on a phone](docs/images/phone.png)
 
 ## Download
 
@@ -65,7 +65,9 @@ Open the file on your phone and allow the install when Android asks.
 
 ### Linux
 
-Build it from the source code (see below).
+| File | What it is |
+|---|---|
+| `Lumora-<version>-linux-x64.tar.gz` | Unpack and run `lumora`. Needs `libmpv` installed (`sudo apt install libmpv2` or your system's equivalent). |
 
 ## Using the Online section
 
