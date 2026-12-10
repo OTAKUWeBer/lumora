@@ -38,16 +38,29 @@ class ScanController extends Notifier<ScanProgress?> {
   ScanProgress? build() => null;
 
   Future<void> addFolder(String path) async {
-    await ref
-        .read(dbProvider)
-        .into(ref.read(dbProvider).folders)
-        .insert(FoldersCompanion.insert(path: path), mode: InsertMode.insertOrIgnore);
+    await ref.read(dbProvider).into(ref.read(dbProvider).folders).insert(FoldersCompanion.insert(path: path), mode: InsertMode.insertOrIgnore);
     await rescan();
   }
 
   Future<void> removeFolder(String path) async {
     final db = ref.read(dbProvider);
     await (db.delete(db.folders)..where((f) => f.path.equals(path))).go();
+    await rescan();
+  }
+
+  /// Switches one of the "leave out" rules and refreshes the library.
+  Future<void> setRule(String key, bool on) async {
+    await ref.read(prefsProvider).setBool(key, on);
+    ref.invalidate(libraryRulesProvider);
+    await rescan();
+  }
+
+  /// Keeps a folder's songs out of the library (WhatsApp audio, say), or lets them back in.
+  Future<void> setHidden(String path, bool hide) async {
+    final now = [...ref.read(hiddenFoldersProvider)]..remove(path);
+    if (hide) now.add(path);
+    await ref.read(prefsProvider).setStringList('hidden_folders', now);
+    ref.read(hiddenFoldersProvider.notifier).state = now;
     await rescan();
   }
 
@@ -81,7 +94,13 @@ class ScanController extends Notifier<ScanProgress?> {
     try {
       final prefs = ref.read(prefsProvider);
       final full = (prefs.getInt('scanner_version') ?? 0) < _scannerVersion;
-      final scanner = LibraryScanner(ref.read(dbProvider), await dataPath('art'), full: full);
+      final scanner = LibraryScanner(
+        ref.read(dbProvider),
+        await dataPath('art'),
+        full: full,
+        hidden: ref.read(hiddenFoldersProvider),
+        rules: ref.read(libraryRulesProvider),
+      );
       await for (final s in scanner.scan()) {
         state = s;
       }
@@ -93,3 +112,16 @@ class ScanController extends Notifier<ScanProgress?> {
     }
   }
 }
+
+/// Folders kept out of the library.
+final hiddenFoldersProvider = StateProvider<List<String>>((ref) => ref.read(prefsProvider).getStringList('hidden_folders') ?? const []);
+
+/// What the library leaves out; all on unless switched off in Settings.
+final libraryRulesProvider = Provider<LibraryRules>((ref) {
+  final prefs = ref.read(prefsProvider);
+  return LibraryRules(
+    chatAudio: prefs.getBool('skip_chat_audio') ?? true,
+    recordings: prefs.getBool('skip_recordings') ?? true,
+    shortClips: prefs.getBool('skip_short') ?? true,
+  );
+});

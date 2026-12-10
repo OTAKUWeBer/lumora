@@ -35,6 +35,16 @@ Future<void> startup(Ref ref) async {
     }
     await prefs.setBool('seeded_folders', true);
   }
+  // Many people keep songs in Downloads on a computer: look there too (once, so removing
+  // it in Settings sticks). A phone needs no folders: it finds songs anywhere.
+  if (!Platform.isAndroid && prefs.getBool('seeded_downloads') != true) {
+    final home = Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '';
+    final downloads = p.join(home, 'Downloads');
+    if (home.isNotEmpty && Directory(downloads).existsSync()) {
+      await db.into(db.folders).insert(FoldersCompanion.insert(path: downloads), mode: InsertMode.insertOrIgnore);
+    }
+    await prefs.setBool('seeded_downloads', true);
+  }
 
   await ref.read(scanProvider.notifier).rescan();
 }

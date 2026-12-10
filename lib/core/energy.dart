@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 // ignore: implementation_imports
 import 'package:media_kit/generated/libmpv/bindings.dart';
 // ignore: implementation_imports
@@ -23,13 +24,74 @@ const energyFrameMs = 40;
 /// The song is decoded with the OS's own decoder (Media Foundation on Windows,
 /// MediaCodec on Android, the system libmpv on Linux) to ~8 kHz mono PCM.
 /// No microphone, no audio-capture permission. Returns null if the format can't be decoded.
-Future<Uint8List?> loadEnergy(String file, String cacheDir) async {
+///
+/// Decoding a whole song takes a phone several seconds, so there [onStart] is first given
+/// the map of its opening (ready in about two seconds), and the full map follows.
+Future<Uint8List?> loadEnergy(String file, String cacheDir, {void Function(Uint8List)? onStart}) async {
   final stat = File(file).statSync();
   if (stat.type == FileSystemEntityType.notFound) return null;
   // Stable across runs (String.hashCode is not guaranteed to be).
   final key = md5.convert(utf8.encode('$file|${stat.size}|${stat.modified.millisecondsSinceEpoch}')).toString();
   final cached = File(p.join(cacheDir, '$key.nrg'));
   if (cached.existsSync()) return cached.readAsBytesSync();
+  return _analyse(file, key, cacheDir, onStart);
+}
+
+/// Beats for an online song, from the small copy YouTube Music also offers (about 1.5 MB).
+/// Cached by the song's id, so each song is fetched for this only once.
+Future<Uint8List?> loadEnergyOnline(String url, String songId, String cacheDir, {void Function(Uint8List)? onStart}) async {
+  final key = md5.convert(utf8.encode('online|$songId')).toString();
+  final cached = File(p.join(cacheDir, '$key.nrg'));
+  if (cached.existsSync()) return cached.readAsBytesSync();
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https' || !uri.host.endsWith('.googlevideo.com')) return null;
+  // The decoders pick a reader by the file's extension.
+  final ext = (uri.queryParameters['mime'] ?? '').contains('webm') ? 'webm' : 'm4a';
+  final work = Directory(p.join(cacheDir, 'work'))..createSync(recursive: true);
+  final src = File(p.join(work.path, '$key.$ext'));
+  final client = http.Client();
+  try {
+    // One request for the whole file by byte range: YouTube sends that at full speed,
+    // but a plain download only as fast as the song plays.
+    // Some copies sit behind a redirect to another YouTube server: follow it here, keeping
+    // the range, and only to YouTube's own servers.
+    var at = uri;
+    late http.StreamedResponse res;
+    for (var hop = 0;; hop++) {
+      final req = http.Request('GET', at)
+        ..followRedirects = false
+        ..headers['Range'] = 'bytes=0-';
+      res = await client.send(req).timeout(const Duration(seconds: 20));
+      final next = res.isRedirect || (res.statusCode >= 301 && res.statusCode <= 308) ? Uri.tryParse(res.headers['location'] ?? '') : null;
+      if (next == null) break;
+      await res.stream.drain<void>();
+      if (hop >= 3 || next.scheme != 'https' || !next.host.endsWith('.googlevideo.com')) return null;
+      at = next;
+    }
+    if (res.statusCode != 200 && res.statusCode != 206) return null;
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in res.stream.timeout(const Duration(seconds: 20))) {
+      bytes.add(chunk);
+      if (bytes.length > 40 << 20) return null; // not the small copy: leave it
+    }
+    if (bytes.length < 1024) return null;
+    await src.writeAsBytes(bytes.takeBytes());
+    return await _analyse(src.path, key, cacheDir, onStart);
+  } catch (_) {
+    return null;
+  } finally {
+    client.close();
+    try {
+      src.deleteSync();
+    } catch (_) {}
+  }
+}
+
+/// How much of a song the quick first pass on a phone covers.
+const _openingSeconds = 40;
+
+Future<Uint8List?> _analyse(String file, String key, String cacheDir, [void Function(Uint8List)? onStart]) async {
+  final cached = File(p.join(cacheDir, '$key.nrg'));
   // Private scratch folder inside the app's own data, never the shared temp dir,
   // so another user can't plant a symlink where the decoder writes.
   final work = Directory(p.join(cacheDir, 'work'))..createSync(recursive: true);
@@ -39,7 +101,14 @@ Future<Uint8List?> loadEnergy(String file, String cacheDir) async {
     if (Platform.isWindows) {
       map = await Isolate.run(() => _windows(file, tmp));
     } else if (Platform.isAndroid) {
-      final ok = await const MethodChannel('lumora/decode').invokeMethod<bool>('decode', {'in': file, 'out': tmp});
+      const channel = MethodChannel('lumora/decode');
+      if (onStart != null) {
+        final ok = await channel.invokeMethod<bool>('decode', {'in': file, 'out': tmp, 'seconds': _openingSeconds});
+        final opening = ok == true ? await Isolate.run(() => _readRaw(tmp)) : null;
+        if (opening == null) return null; // can't be decoded: no point trying the whole song
+        onStart(opening);
+      }
+      final ok = await channel.invokeMethod<bool>('decode', {'in': file, 'out': tmp});
       map = ok == true ? await Isolate.run(() => _readRaw(tmp)) : null;
     } else {
       final lib = NativeLibrary.path;

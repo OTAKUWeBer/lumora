@@ -29,6 +29,14 @@ class MainActivity : AudioServiceActivity() {
         val main = Handler(Looper.getMainLooper())
         OnlineEngine.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "lumora/decode").setMethodCallHandler { call, result ->
+            if (call.method == "songs") {
+                thread(name = "lumora-songs") {
+                    val minMs = (call.argument<Int>("minMs") ?: 30_000).toLong()
+                    val r = try { songs(minMs) } catch (e: Throwable) { null }
+                    main.post { result.success(r) }
+                }
+                return@setMethodCallHandler
+            }
             val input = call.argument<String>("in")
             if (call.method == "meta" && input != null) {
                 val wantArt = call.argument<Boolean>("art") ?: true
@@ -44,11 +52,41 @@ class MainActivity : AudioServiceActivity() {
                 return@setMethodCallHandler
             }
             thread(name = "lumora-decode", priority = Thread.MIN_PRIORITY) {
-                val ok = try { decode(input, output) } catch (e: Throwable) { false }
+                val seconds = call.argument<Int>("seconds") ?: 0
+                val ok = try { decode(input, output, seconds) } catch (e: Throwable) { false }
                 if (!ok) { File("$output.part").delete(); File(output).delete() }
                 main.post { result.success(ok) }
             }
         }
+    }
+
+    /**
+     * Every song Android has indexed, on the phone and on any SD card. Android marks
+     * ringtones, alarms and notification sounds as not music; clips shorter than [minMs]
+     * are left out too.
+     */
+    private fun songs(minMs: Long): List<String> {
+        val volumes = if (Build.VERSION.SDK_INT >= 29) {
+            MediaStore.getExternalVolumeNames(this).map { MediaStore.Audio.Media.getContentUri(it) }
+        } else {
+            listOf(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+        }
+        @Suppress("DEPRECATION") // still the file's path, and the only way to read it by path
+        val cols = arrayOf(MediaStore.Audio.Media.DATA, MediaStore.Audio.Media.DURATION)
+        val out = LinkedHashSet<String>()
+        for (uri in volumes) {
+            contentResolver.query(uri, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null)?.use { c ->
+                val path = c.getColumnIndexOrThrow(cols[0])
+                val length = c.getColumnIndexOrThrow(cols[1])
+                while (c.moveToNext()) {
+                    val file = c.getString(path) ?: continue
+                    val ms = c.getLong(length)
+                    if (ms in 1 until minMs) continue // 0 means not known yet: keep it
+                    out.add(file)
+                }
+            }
+        }
+        return out.toList()
     }
 
     /**
@@ -96,7 +134,8 @@ class MainActivity : AudioServiceActivity() {
      * Decodes [input] with the phone's own codecs into a small file for Lumora's beat map:
      * int32 rate, int32 channels (1), then mono int16 samples near 8 kHz. Little-endian.
      */
-    private fun decode(input: String, output: String): Boolean {
+    /** The song as ~8 kHz mono PCM; only its first [seconds] when that is above 0. */
+    private fun decode(input: String, output: String, seconds: Int = 0): Boolean {
         val ex = MediaExtractor()
         try {
             ex.setDataSource(input)
@@ -109,7 +148,7 @@ class MainActivity : AudioServiceActivity() {
         } ?: return false.also { ex.release() }
         ex.selectTrack(track)
         val fmt = ex.getTrackFormat(track)
-        val rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         var ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         if (rate < 2000 || ch < 1) return false.also { ex.release() }
         val codec = try {
@@ -121,51 +160,64 @@ class MainActivity : AudioServiceActivity() {
             ex.release()
             return false
         }
-        val step = maxOf(1, rate / 8000)
+        var step = maxOf(1, rate / 8000)
         // Same cap as Dart's maxAnalysedMinutes, and a wall-clock limit for stuck decoders.
-        val maxOut = (rate / step).toLong() * 60 * 30
+        fun cap() = (rate / step).toLong() * (if (seconds > 0) minOf(seconds, 60 * 30) else 60 * 30)
+        var maxOut = cap()
         var written = 0L
         val deadline = System.currentTimeMillis() + 120_000
         val tmp = File("$output.part")
         val out = BufferedOutputStream(FileOutputStream(tmp), 1 shl 16)
-        val header = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(rate / step).putInt(1)
-        out.write(header.array())
+        out.write(ByteArray(8)) // the header, filled in at the end once the real rate is known
         val info = MediaCodec.BufferInfo()
         val word = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN)
         var acc = 0L
         var n = 0
         var inputDone = false
+        var pcm = ShortArray(0)
         try {
             while (written < maxOut) {
                 if (System.currentTimeMillis() > deadline) return false
-                if (!inputDone) {
-                    val i = codec.dequeueInputBuffer(10_000)
-                    if (i >= 0) {
-                        val size = ex.readSampleData(codec.getInputBuffer(i)!!, 0)
-                        if (size < 0) {
-                            codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            codec.queueInputBuffer(i, 0, size, ex.sampleTime, 0)
-                            ex.advance()
-                        }
+                // Hand the decoder every input slot that is free, without waiting, then take
+                // output with a short wait. Waiting 10 ms on each side made a song take seconds.
+                while (!inputDone) {
+                    val i = codec.dequeueInputBuffer(0)
+                    if (i < 0) break
+                    val size = ex.readSampleData(codec.getInputBuffer(i)!!, 0)
+                    if (size < 0) {
+                        codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        codec.queueInputBuffer(i, 0, size, ex.sampleTime, 0)
+                        ex.advance()
                     }
                 }
-                val o = codec.dequeueOutputBuffer(info, 10_000)
+                val o = codec.dequeueOutputBuffer(info, 2_000)
                 if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val f = codec.outputFormat
                     ch = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     val enc = if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) f.getInteger(MediaFormat.KEY_PCM_ENCODING) else 2
-                    // Only 16-bit PCM at the rate we wrote in the header.
-                    if (ch < 1 || enc != 2 || f.getInteger(MediaFormat.KEY_SAMPLE_RATE) != rate) return false
+                    val outRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    if (ch < 1 || enc != 2) return false
+                    if (outRate != rate) {
+                        // HE-AAC files report half the rate they decode at. Fine before any
+                        // sample is written; a change midway would garble the timing.
+                        if (written > 0 || n > 0 || outRate < 2000) return false
+                        rate = outRate
+                        step = maxOf(1, rate / 8000)
+                        maxOut = cap()
+                    }
                 } else if (o >= 0) {
                     val buf = codec.getOutputBuffer(o)!!.order(ByteOrder.LITTLE_ENDIAN)
                     buf.position(info.offset)
-                    val shorts = buf.asShortBuffer()
-                    val frames = info.size / 2 / ch
+                    // One bulk copy, then plain array reads: far quicker than a read per sample.
+                    val count = info.size / 2
+                    if (pcm.size < count) pcm = ShortArray(count)
+                    buf.asShortBuffer().get(pcm, 0, count)
+                    val frames = count / ch
                     for (k in 0 until frames) {
                         var m = 0
-                        for (c in 0 until ch) m += shorts.get(k * ch + c)
+                        for (c in 0 until ch) m += pcm[k * ch + c]
                         acc += m / ch
                         if (++n == step) {
                             word.clear()
@@ -186,6 +238,10 @@ class MainActivity : AudioServiceActivity() {
             ex.release()
             out.close()
         }
-        return written > 0 && tmp.renameTo(File(output))
+        if (written == 0L) return false
+        java.io.RandomAccessFile(tmp, "rw").use {
+            it.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(rate / step).putInt(1).array())
+        }
+        return tmp.renameTo(File(output))
     }
 }

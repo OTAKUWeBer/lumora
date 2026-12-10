@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import 'live_bars.dart';
 
@@ -52,12 +53,7 @@ class _Blank extends StatelessWidget {
     ),
     child: LayoutBuilder(
       builder: (_, c) => Center(
-        child: Icon(
-          Icons.music_note_rounded,
-          size: c.biggest.shortestSide * .46,
-          color: t.accent.withValues(alpha: .85),
-          semanticLabel: 'No cover',
-        ),
+        child: Icon(Icons.music_note_rounded, size: c.biggest.shortestSide * .46, color: t.accent.withValues(alpha: .85), semanticLabel: 'No cover'),
       ),
     ),
   );
@@ -70,64 +66,129 @@ String fmt(Duration d) {
 
 /// One track row. The small dot "glows" brighter the more you play it.
 class TrackTile extends ConsumerWidget {
-  const TrackTile({super.key, required this.track, required this.queue, required this.index, required this.maxPlays});
+  const TrackTile({super.key, required this.track, required this.queue, required this.index, required this.maxPlays, this.showAlbum = true});
 
   final Track track;
   final List<Track> queue;
   final int index;
   final int maxPlays;
 
+  /// On a wide row the album gets its own column; inside an album it would only repeat.
+  final bool showAlbum;
+
+  /// Width of the album column for a row this wide (0: no column, the album stays under the title).
+  static double albumWidth(double row) => row < 700 ? 0 : (row * .3).clamp(160.0, 380.0);
+
+  /// Width kept for the play marker, heart and length at the end of a wide row.
+  static const endWidth = 150.0;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = ref.watch(themeProvider);
     final isCurrent = ref.watch(playerProvider.select((s) => s.current?.id == track.id));
     final heat = maxPlays == 0 ? 0.0 : (track.playCount / maxPlays).clamp(0.0, 1.0);
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-      leading: Artwork(path: track.artPath, size: 44),
-      title: Text(
-        track.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: isCurrent ? t.accent : t.text, fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400),
-      ),
-      subtitle: Text(
-        '${track.artist} · ${track.album}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: t.textDim, fontSize: 12.5),
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (isCurrent)
-            Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: LiveBars(color: t.accent, playing: ref.watch(playerProvider.select((s) => s.playing))),
-            ),
-          if (heat > 0)
-            Tooltip(
-              message: 'Played ${track.playCount}×',
-              child: Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: t.accent.withValues(alpha: .25 + .75 * heat),
-                  boxShadow: [if (heat > .5) BoxShadow(color: t.accent.withValues(alpha: .5 * heat), blurRadius: 8)],
-                ),
+    final end = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (isCurrent)
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: LiveBars(color: t.accent, playing: ref.watch(playerProvider.select((s) => s.playing))),
+          ),
+        if (heat > 0)
+          Tooltip(
+            message: 'Played ${track.playCount}×',
+            child: Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: t.accent.withValues(alpha: .25 + .75 * heat),
+                boxShadow: [if (heat > .5) BoxShadow(color: t.accent.withValues(alpha: .5 * heat), blurRadius: 8)],
               ),
             ),
-          IconButton(
-            tooltip: track.favorite ? 'Remove from favourites' : 'Add to favourites',
-            icon: Icon(track.favorite ? Icons.favorite : Icons.favorite_border, size: 19, color: track.favorite ? t.accent : t.textDim),
-            onPressed: () => ref.read(dbProvider).toggleFavorite(track),
           ),
-          Text(fmt(Duration(milliseconds: track.durationMs)), style: t.mono(12)),
-        ],
-      ),
-      onTap: () => ref.read(playerProvider.notifier).playQueue(queue, start: index),
+        IconButton(
+          tooltip: track.favorite ? 'Remove from favourites' : 'Add to favourites',
+          icon: Icon(track.favorite ? Icons.favorite : Icons.favorite_border, size: 19, color: track.favorite ? t.accent : t.textDim),
+          onPressed: () => ref.read(dbProvider).toggleFavorite(track),
+        ),
+        Text(fmt(Duration(milliseconds: track.durationMs)), style: t.mono(12)),
+      ],
     );
+    return LayoutBuilder(
+      builder: (context, c) {
+        final albumW = showAlbum ? albumWidth(c.maxWidth) : 0.0;
+        return GestureDetector(
+          onSecondaryTap: () => _options(context, ref, t),
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+            leading: Artwork(path: track.artPath, size: 44),
+            title: Text(
+              track.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: isCurrent ? t.accent : t.text, fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400),
+            ),
+            subtitle: Text(
+              albumW == 0 ? '${track.artist} · ${track.album}' : track.artist,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: t.textDim, fontSize: 12.5),
+            ),
+            trailing: albumW == 0
+                ? end
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: albumW,
+                        child: Text(
+                          track.album,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: t.textDim, fontSize: 13),
+                        ),
+                      ),
+                      SizedBox(
+                        width: endWidth,
+                        child: Align(alignment: Alignment.centerRight, child: end),
+                      ),
+                    ],
+                  ),
+            onTap: () => ref.read(playerProvider.notifier).playQueue(queue, start: index),
+            // Press and hold (or right-click) for the song's options.
+            onLongPress: () => _options(context, ref, t),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _options(BuildContext context, WidgetRef ref, LumoraTheme t) async {
+    final folder = p.dirname(track.path);
+    final hide = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(Icons.visibility_off_outlined, color: t.accent),
+              title: const Text('Hide this folder'),
+              subtitle: Text(
+                'Keeps every song in “${p.basename(folder)}” out of the library. Show it again in Settings.',
+                style: TextStyle(color: t.textDim),
+              ),
+              onTap: () => Navigator.pop(context, true),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (hide == true) await ref.read(scanProvider.notifier).setHidden(folder, true);
   }
 }
 

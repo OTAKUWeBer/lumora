@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -60,18 +62,33 @@ class LibraryScreen extends ConsumerWidget {
       return EmptyState(
         art: 'empty_library',
         title: scanning ? 'Reading your music…' : 'Your library is empty',
-        body: scanning ? '${scan.done} of ${scan.total} songs' : 'Point Lumora at a folder of music, or find a song in the Online tab.',
+        body: scanning
+            ? '${scan.done} of ${scan.total} songs'
+            : Platform.isAndroid
+            ? 'No songs on this phone yet. Add a folder Android has not indexed, or find a song in the Online tab.'
+            : 'Point Lumora at a folder of music, or find a song in the Online tab.',
         action: scanning ? null : FilledButton(onPressed: () => pickFolder(ref), child: const Text('Add music folder')),
       );
     }
 
+    // On a PC window the title, search and refresh share one line, and Play all /
+    // Shuffle sit beside the tabs, so the top of the page isn't half empty.
+    final wide = MediaQuery.sizeOf(context).width >= 1000;
+    final tabs = TabBar(
+      isScrollable: true,
+      tabAlignment: TabAlignment.start,
+      tabs: [
+        Tab(text: t.heading('Songs')),
+        Tab(text: t.heading('Albums')),
+      ],
+    );
     return DefaultTabController(
       length: 2,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _Header(theme: t, count: tracks.length, scan: scan),
-          const _SearchBar(),
+          _Header(theme: t, count: tracks.length, scan: scan, wide: wide),
+          if (!wide) const _SearchBar(),
           Expanded(
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 220),
@@ -81,17 +98,25 @@ class LibraryScreen extends ConsumerWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: TabBar(
-                            isScrollable: true,
-                            tabAlignment: TabAlignment.start,
-                            tabs: [
-                              Tab(text: t.heading('Songs')),
-                              Tab(text: t.heading('Albums')),
+                          padding: EdgeInsets.fromLTRB(12, 0, wide ? 24 : 12, 0),
+                          child: wide
+                              ? Row(
+                                  children: [
+                                    tabs,
+                                    const Spacer(),
+                                    _PlayButtons(tracks: tracks),
+                                  ],
+                                )
+                              : tabs,
+                        ),
+                        Expanded(
+                          child: TabBarView(
+                            children: [
+                              _Songs(buttons: !wide),
+                              const _Albums(),
                             ],
                           ),
                         ),
-                        const Expanded(child: TabBarView(children: [_Songs(), _Albums()])),
                       ],
                     )
                   : _Results(key: const ValueKey('results'), query: q),
@@ -104,15 +129,49 @@ class LibraryScreen extends ConsumerWidget {
 }
 
 class _Header extends ConsumerWidget {
-  const _Header({required this.theme, required this.count, required this.scan});
+  const _Header({required this.theme, required this.count, required this.scan, required this.wide});
   final LumoraTheme theme;
   final int count;
   final ScanProgress? scan;
+  final bool wide;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = scan;
     final scanning = s != null && !s.finished;
+    final countText = Text(
+      scanning
+          ? 'scanning ${s.done}/${s.total}'
+          : count == 1
+          ? '1 song'
+          : '$count songs',
+      style: theme.mono(13),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    final refresh = IconButton(
+      tooltip: 'Refresh library',
+      onPressed: scanning ? null : () => ref.read(scanProvider.notifier).rescan(),
+      icon: scanning
+          ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: theme.accent))
+          : Icon(Icons.refresh_rounded, color: theme.textDim),
+    );
+    if (wide) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 22, 20, 8),
+        child: Row(
+          children: [
+            Text(theme.heading('Library'), style: theme.display(40)),
+            const SizedBox(width: 14),
+            countText,
+            const SizedBox(width: 32),
+            const Expanded(child: _SearchBar(padding: EdgeInsets.zero)),
+            const SizedBox(width: 12),
+            refresh,
+          ],
+        ),
+      ).animate().fadeIn(duration: 350.ms).slideY(begin: .15, curve: Curves.easeOutCubic);
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 22, 16, 4),
       child: Row(
@@ -120,28 +179,14 @@ class _Header extends ConsumerWidget {
         children: [
           Flexible(
             flex: 3,
-            child: FittedBox(fit: BoxFit.scaleDown, child: Text(theme.heading('Library'), style: theme.display(40))),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Text(
-              scanning
-                  ? 'scanning ${s.done}/${s.total}'
-                  : count == 1
-                  ? '1 song'
-                  : '$count songs',
-              style: theme.mono(13),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(theme.heading('Library'), style: theme.display(40)),
             ),
           ),
-          IconButton(
-            tooltip: 'Refresh library',
-            onPressed: scanning ? null : () => ref.read(scanProvider.notifier).rescan(),
-            icon: scanning
-                ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: theme.accent))
-                : Icon(Icons.refresh_rounded, color: theme.textDim),
-          ),
+          const SizedBox(width: 14),
+          Expanded(child: countText),
+          refresh,
         ],
       ),
     ).animate().fadeIn(duration: 350.ms).slideY(begin: .15, curve: Curves.easeOutCubic);
@@ -149,7 +194,8 @@ class _Header extends ConsumerWidget {
 }
 
 class _SearchBar extends ConsumerStatefulWidget {
-  const _SearchBar();
+  const _SearchBar({this.padding = const EdgeInsets.fromLTRB(20, 8, 20, 6)});
+  final EdgeInsets padding;
 
   @override
   ConsumerState<_SearchBar> createState() => _SearchBarState();
@@ -174,9 +220,9 @@ class _SearchBarState extends ConsumerState<_SearchBar> {
     final t = ref.watch(themeProvider);
     final has = ref.watch(libraryQueryProvider).isNotEmpty;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 6),
+      padding: widget.padding,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640),
+        constraints: const BoxConstraints(maxWidth: 720),
         child: CallbackShortcuts(
           bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clear},
           child: TextField(
@@ -297,8 +343,42 @@ class _Results extends ConsumerWidget {
   );
 }
 
+class _PlayButtons extends ConsumerWidget {
+  const _PlayButtons({required this.tracks});
+  final List<Track> tracks;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = ref.watch(themeProvider);
+    // Wraps instead of overflowing with wide fonts (Pocket) on narrow phones.
+    return Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      children: [
+        FilledButton.icon(
+          onPressed: () => ref.read(playerProvider.notifier).playQueue(tracks),
+          icon: const Icon(Icons.play_arrow_rounded),
+          label: Text(t.heading('Play all')),
+        ),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: t.text,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+            shape: RoundedRectangleBorder(borderRadius: t.borderRadius),
+            side: BorderSide(color: t.textDim.withValues(alpha: .45)),
+          ),
+          onPressed: () => ref.read(playerProvider.notifier).playQueue([...tracks]..shuffle()),
+          icon: const Icon(Icons.shuffle_rounded, size: 18),
+          label: Text(t.heading('Shuffle')),
+        ),
+      ],
+    );
+  }
+}
+
 class _Songs extends ConsumerWidget {
-  const _Songs();
+  const _Songs({this.buttons = true});
+  final bool buttons;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -307,32 +387,12 @@ class _Songs extends ConsumerWidget {
     final t = ref.watch(themeProvider);
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-          // Wraps instead of overflowing with wide fonts (Pocket) on narrow phones.
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              FilledButton.icon(
-                onPressed: () => ref.read(playerProvider.notifier).playQueue(tracks),
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: Text(t.heading('Play all')),
-              ),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: t.text,
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-                  shape: RoundedRectangleBorder(borderRadius: t.borderRadius),
-                  side: BorderSide(color: t.textDim.withValues(alpha: .45)),
-                ),
-                onPressed: () => ref.read(playerProvider.notifier).playQueue([...tracks]..shuffle()),
-                icon: const Icon(Icons.shuffle_rounded, size: 18),
-                label: Text(t.heading('Shuffle')),
-              ),
-            ],
+        if (buttons)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+            child: _PlayButtons(tracks: tracks),
           ),
-        ),
+        if (!buttons) const _ColumnHeads(),
         Expanded(
           child: RefreshIndicator(
             color: t.accent,
@@ -434,12 +494,7 @@ class _HoverableState extends State<_Hoverable> {
     onExit: (_) => setState(() => _h = false),
     child: GestureDetector(
       onTap: widget.onTap,
-      child: AnimatedScale(
-        scale: _h ? 1.035 : 1,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        child: widget.child,
-      ),
+      child: AnimatedScale(scale: _h ? 1.035 : 1, duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic, child: widget.child),
     ),
   );
 }
@@ -467,10 +522,7 @@ class AlbumScreen extends ConsumerWidget {
       children: [
         Text(t.heading(album.album), textAlign: wide ? TextAlign.start : TextAlign.center, style: t.display(36)),
         const SizedBox(height: 6),
-        Text(
-          [album.artist, if (album.year != null) '${album.year}', '${album.count} songs'].join(' · '),
-          style: TextStyle(color: t.textDim),
-        ),
+        Text([album.artist, if (album.year != null) '${album.year}', '${album.count} songs'].join(' · '), style: TextStyle(color: t.textDim)),
         const SizedBox(height: 16),
         FilledButton.icon(
           onPressed: () => ref.read(playerProvider.notifier).playQueue(tracks),
@@ -498,8 +550,38 @@ class AlbumScreen extends ConsumerWidget {
                 : Column(children: [cover, const SizedBox(height: 18), meta]),
           ),
           const SizedBox(height: 12),
-          for (var i = 0; i < tracks.length; i++) TrackTile(track: tracks[i], queue: tracks, index: i, maxPlays: 0),
+          for (var i = 0; i < tracks.length; i++) TrackTile(track: tracks[i], queue: tracks, index: i, maxPlays: 0, showAlbum: false),
         ],
+      ),
+    );
+  }
+}
+
+/// Title / Album / Time labels over the song list on a wide window, lined up with [TrackTile].
+class _ColumnHeads extends ConsumerWidget {
+  const _ColumnHeads();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = ref.watch(themeProvider);
+    final style = TextStyle(color: t.textDim, letterSpacing: 1.6, fontSize: 11, fontWeight: FontWeight.w600);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+      child: LayoutBuilder(
+        builder: (_, c) => Row(
+          children: [
+            const SizedBox(width: 44 + 16),
+            Expanded(child: Text('TITLE', style: style)),
+            SizedBox(
+              width: TrackTile.albumWidth(c.maxWidth + 24),
+              child: Text('ALBUM', style: style),
+            ),
+            SizedBox(
+              width: TrackTile.endWidth,
+              child: Text('TIME', textAlign: TextAlign.end, style: style),
+            ),
+          ],
+        ),
       ),
     );
   }

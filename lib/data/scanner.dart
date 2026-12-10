@@ -81,9 +81,15 @@ class _Parsed {
 /// Walks the library folders, reads tags for new or changed files in a background isolate,
 /// caches one cover per album, and drops tracks whose files are gone.
 class LibraryScanner {
-  LibraryScanner(this.db, this.artDir, {this.full = false});
+  LibraryScanner(this.db, this.artDir, {this.full = false, this.hidden = const [], this.rules = const LibraryRules()});
   final LumoraDb db;
   final String artDir;
+
+  /// Folders whose songs stay out of the library, whatever finds them.
+  final List<String> hidden;
+
+  /// What is left out by default; each can be switched off in Settings.
+  final LibraryRules rules;
 
   /// Re-read every file, not only new or changed ones.
   final bool full;
@@ -103,13 +109,21 @@ class LibraryScanner {
       reachable.add(folder);
       found.addAll(await _walk(dir));
     }
+    // On a phone, every song Android knows of, wherever it is. The folders above still
+    // count, for anything Android hasn't indexed yet (a download a moment ago, say).
+    final everywhere = Platform.isAndroid ? await _phoneSongs(rules.shortClips ? 30000 : 0) : null;
+    if (everywhere != null) found.addAll(everywhere);
 
     bool under(String path, String root) => p.isWithin(root, path) || p.equals(root, path);
+    found.removeWhere((k, _) => hidden.any((h) => under(k, h)) || rules.leavesOut(k));
     final removed = [
       for (final k in known.keys)
         if (!found.containsKey(k) &&
-            // gone from a folder we could read, or no longer inside any library folder
-            (reachable.any((r) => under(k, r)) || !folders.any((r) => under(k, r))))
+            (everywhere != null
+                // not on the phone any more, or hidden; kept while its SD card is out
+                ? Directory(_storageRoot(k)).existsSync()
+                // gone from a folder we could read, or no longer inside any library folder
+                : (reachable.any((r) => under(k, r)) || !folders.any((r) => under(k, r)))))
           k,
     ];
     for (var i = 0; i < removed.length; i += 500) {
@@ -189,6 +203,39 @@ class LibraryScanner {
   }
 
   static const _channel = MethodChannel('lumora/decode');
+
+  /// Android's own list of songs on the phone and SD cards, with each file's modified time.
+  /// Null when it can't be read, so the library is left as it is rather than emptied.
+  static Future<Map<String, int>?> _phoneSongs(int minMs) async {
+    List<String> paths;
+    try {
+      final r = await _channel.invokeListMethod<String>('songs', {'minMs': minMs});
+      if (r == null) return null;
+      paths = r;
+    } catch (_) {
+      return null;
+    }
+    return Isolate.run(() {
+      final out = <String, int>{};
+      for (final path in paths) {
+        if (!audioExtensions.contains(p.extension(path).toLowerCase())) continue;
+        try {
+          final s = File(path).statSync();
+          if (s.type == FileSystemEntityType.file) out[path] = s.modified.millisecondsSinceEpoch;
+        } catch (_) {}
+      }
+      return out;
+    });
+  }
+
+  /// The storage a phone path lives on: /storage/emulated/0, or an SD card's /storage/XXXX-XXXX.
+  static String _storageRoot(String path) {
+    final parts = p.split(path);
+    if (parts.length > 3 && parts[1] == 'storage') {
+      return p.joinAll(parts.take(parts[2] == 'emulated' ? 4 : 3));
+    }
+    return p.dirname(path);
+  }
 
   /// Android: for songs with no cover (or tags our reader can't parse), ask the phone.
   /// MediaStore also finds folder art (cover.jpg, AlbumArt.jpg) that Android won't let
@@ -401,5 +448,41 @@ String? _windowsCover(String path, String artDir) {
     try {
       File(tmp).deleteSync();
     } catch (_) {}
+  }
+}
+
+/// Audio that isn't music, left out of the library unless switched back on in Settings.
+class LibraryRules {
+  const LibraryRules({this.chatAudio = true, this.recordings = true, this.shortClips = true});
+
+  /// WhatsApp voice notes and audio sent in chats.
+  final bool chatAudio;
+
+  /// Call recordings and voice recorder files.
+  final bool recordings;
+
+  /// Clips under 30 seconds (on a phone, where Android knows every file's length).
+  final bool shortClips;
+
+  static const _recordingFolders = {
+    'recordings',
+    'call recordings',
+    'callrecordings',
+    'call recorder',
+    'callrecorder',
+    'call_rec',
+    'sound_recorder',
+    'soundrecorder',
+    'voice recorder',
+    'voicerecorder',
+    'recorder',
+    'voice recordings',
+  };
+
+  bool leavesOut(String path) {
+    final folders = p.split(p.dirname(path)).map((s) => s.toLowerCase());
+    if (chatAudio && folders.any((f) => f.startsWith('whatsapp') || f == 'com.whatsapp' || f == 'com.whatsapp.w4b')) return true;
+    if (recordings && folders.any(_recordingFolders.contains)) return true;
+    return false;
   }
 }

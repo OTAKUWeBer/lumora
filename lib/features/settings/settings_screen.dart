@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../online/models.dart' show onlineSupported;
 import '../../online/online_results.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/pulse.dart';
@@ -16,6 +17,9 @@ import '../../widgets/brand.dart';
 import '../library/library_screen.dart';
 import 'themes_screen.dart';
 
+/// Folders a phone starts with; it finds songs everywhere anyway, so they aren't listed.
+const _phoneDefaults = {'/storage/emulated/0/Music', '/storage/emulated/0/Download', '/storage/emulated/0/Audio'};
+
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
@@ -23,6 +27,8 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = ref.watch(themeProvider);
     final folders = ref.watch(foldersProvider).value ?? const [];
+    final hidden = ref.watch(hiddenFoldersProvider);
+    final rules = ref.watch(libraryRulesProvider);
     final scan = ref.watch(scanProvider);
     final scanning = scan != null && !scan.finished;
 
@@ -52,11 +58,17 @@ class SettingsScreen extends ConsumerWidget {
 
         _Section(theme: t, title: 'Motion'),
         const Card(child: _MotionTiles()),
-        _Section(theme: t, title: 'Music folders'),
+        _Section(theme: t, title: Platform.isAndroid ? 'Library' : 'Music folders'),
         Card(
           child: Column(
             children: [
-              for (final f in folders)
+              if (Platform.isAndroid)
+                ListTile(
+                  leading: Icon(Icons.smartphone_rounded, color: t.accent),
+                  title: const Text('Songs anywhere on this phone'),
+                  subtitle: Text('Found by themselves, SD card included. Ringtones and alarms are never added.', style: TextStyle(color: t.textDim)),
+                ),
+              for (final f in folders.where((f) => !(Platform.isAndroid && _phoneDefaults.contains(f.path))))
                 ListTile(
                   leading: Icon(Icons.folder_outlined, color: t.textDim),
                   title: Text(f.path, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -68,8 +80,50 @@ class SettingsScreen extends ConsumerWidget {
                 ),
               ListTile(
                 leading: Icon(Icons.create_new_folder_outlined, color: t.accent),
-                title: const Text('Add folder'),
+                title: Text(Platform.isAndroid ? 'Add a folder Android missed' : 'Add folder'),
                 onTap: () => pickFolder(ref),
+              ),
+              SwitchListTile(
+                secondary: Icon(Icons.chat_bubble_outline_rounded, color: t.textDim),
+                title: const Text('Leave out WhatsApp audio'),
+                subtitle: Text('Voice notes and audio sent in chats', style: TextStyle(color: t.textDim)),
+                value: rules.chatAudio,
+                onChanged: (v) => ref.read(scanProvider.notifier).setRule('skip_chat_audio', v),
+              ),
+              SwitchListTile(
+                secondary: Icon(Icons.mic_none_rounded, color: t.textDim),
+                title: const Text('Leave out recordings'),
+                subtitle: Text('Call recordings and voice recorder files', style: TextStyle(color: t.textDim)),
+                value: rules.recordings,
+                onChanged: (v) => ref.read(scanProvider.notifier).setRule('skip_recordings', v),
+              ),
+              if (Platform.isAndroid)
+                SwitchListTile(
+                  secondary: Icon(Icons.timer_outlined, color: t.textDim),
+                  title: const Text('Leave out short clips'),
+                  subtitle: Text('Anything under 30 seconds', style: TextStyle(color: t.textDim)),
+                  value: rules.shortClips,
+                  onChanged: (v) => ref.read(scanProvider.notifier).setRule('skip_short', v),
+                ),
+              for (final h in hidden)
+                ListTile(
+                  leading: Icon(Icons.visibility_off_outlined, color: t.textDim),
+                  title: Text(p.basename(h), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(
+                    'Hidden · ${h.replaceFirst(RegExp(r'^/storage/emulated/0/'), '')}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: t.textDim),
+                  ),
+                  trailing: TextButton(onPressed: () => ref.read(scanProvider.notifier).setHidden(h, false), child: const Text('Show again')),
+                ),
+              ListTile(
+                leading: Icon(Icons.visibility_off_outlined, color: t.textDim),
+                title: const Text('Hide a folder'),
+                subtitle: Text(
+                  'Press and hold one of its songs in the library${Platform.isAndroid ? '' : ' (or right-click it)'}, like a WhatsApp voice note',
+                  style: TextStyle(color: t.textDim),
+                ),
               ),
               ListTile(
                 leading: scanning
@@ -214,10 +268,7 @@ class _FontPicker extends ConsumerWidget {
         for (final f in fontChoices)
           ListTile(
             onTap: () => ref.read(fontChoiceProvider.notifier).set(f.id),
-            leading: Icon(
-              sel == f.id ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-              color: sel == f.id ? t.accent : t.textDim,
-            ),
+            leading: Icon(sel == f.id ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: sel == f.id ? t.accent : t.textDim),
             title: Text(
               f.name,
               style: f.display == null ? null : t.withFonts(display: f.display, body: f.body).display(22),

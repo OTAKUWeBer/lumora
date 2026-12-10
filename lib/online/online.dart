@@ -640,23 +640,28 @@ Future<OnlineTrack> resolveOnline(OnlineTrack track) => _guard(() async {
   );
 });
 
-/// A direct audio address the player can stream, from yt-dlp. It stops working after
-/// a few hours, so it is asked for when the song is about to play.
-Future<String> streamUrl(String videoId) => _guard(() async {
+/// Where an online song can be fetched: [play] for the player, and [analyse], a small
+/// copy of the same audio (about 1.5 MB) for finding its beats. Empty when there is none.
+typedef StreamUrls = ({String play, String analyse});
+
+/// Direct audio addresses from yt-dlp, both from the one lookup. They stop working after
+/// a few hours, so they are asked for when the song is about to play.
+Future<StreamUrls> streamUrl(String videoId) => _guard(() async {
   if (!_videoIdPattern.hasMatch(videoId)) throw const FriendlyError('This song cannot be played right now. Try another result.');
   final out = await tool(ToolName.ytDlp, [
     '--no-playlist',
     '--no-warnings',
     '-f',
-    'bestaudio/best',
+    // The best audio to play, then the smallest AAC copy, which every platform can decode.
+    'bestaudio/best,worstaudio[ext=m4a]/worstaudio',
     '-g',
     'https://music.youtube.com/watch?v=$videoId',
   ], const Duration(seconds: 45));
-  final url = out.split(RegExp(r'\r?\n')).map((l) => l.trim()).firstWhere((l) => l.startsWith('http'), orElse: () => '');
-  if (url.isEmpty) {
+  final urls = out.split(RegExp(r'\r?\n')).map((l) => l.trim()).where((l) => l.startsWith('http')).toList();
+  if (urls.isEmpty) {
     throw const FriendlyError('This song cannot be played right now. Try another result.');
   }
-  return url;
+  return (play: urls.first, analyse: urls.length > 1 ? urls[1] : '');
 });
 
 /// The cover as a file in [folder], for the player, the mini player and the system controls.

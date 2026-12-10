@@ -91,6 +91,12 @@ final _streaming = <String, OnlineTrack>{};
 /// The online song behind a player track, or null for a file in the library.
 OnlineTrack? onlineFor(String path) => _streaming[path];
 
+/// The small copy of an online song used to find its beats, by its stream address.
+final _analysis = <String, String>{};
+
+/// Where to fetch the audio for beat sync of the online song playing from [path], if any.
+String? analysisFor(String path) => _analysis[path];
+
 /// Set to a query to open the Online section and search for it.
 final openOnlineProvider = StateProvider<String?>((_) => null);
 
@@ -204,33 +210,38 @@ class OnlineController extends Notifier<OnlineState> {
   int _playId = 0;
 
   /// Stream addresses already looked up, by song id. Each is good for a few hours.
-  final _urls = <String, Future<String>>{};
-  final _urlOf = <String, String>{};
+  final _urls = <String, Future<StreamUrls>>{};
+  final _urlOf = <String, StreamUrls>{};
 
-  Future<String> _stream(String videoId) {
+  Future<StreamUrls> _stream(String videoId) {
     final known = _urlOf[videoId];
-    if (known != null && streamIsFresh(known)) return Future.value(known);
+    if (known != null && streamIsFresh(known.play)) return Future.value(known);
     return _urls[videoId] ??= streamUrl(videoId)
         .then((url) {
           _urlOf[videoId] = url;
           return url;
         })
-        .whenComplete(() => _urls.remove(videoId));
+        // A block body: `=> _urls.remove(...)` would hand back this very future, and
+        // whenComplete would then wait for itself forever.
+        .whenComplete(() {
+          _urls.remove(videoId);
+        });
   }
 
   /// A player track for an online song: stream address, cover, and the song's details.
   Future<Track> _playable(OnlineTrack wanted) async {
     final t = await resolveOnline(wanted);
-    final got = await Future.wait([_stream(t.videoId), cacheCover(t, await dataPath('online_art')).then((v) => v ?? '')]);
-    _streaming[got[0]] = t;
+    final (urls, art) = await (_stream(t.videoId), cacheCover(t, await dataPath('online_art'))).wait;
+    _streaming[urls.play] = t;
+    _analysis[urls.play] = urls.analyse;
     return Track(
       id: -(t.videoId.hashCode.abs() + 1), // never a library row
-      path: got[0],
+      path: urls.play,
       title: t.title,
       artist: t.artist.isEmpty ? 'Unknown artist' : t.artist,
       album: t.album.isEmpty ? 'Online' : t.album,
       durationMs: (t.duration * 1000).round(),
-      artPath: got[1].isEmpty ? null : got[1],
+      artPath: art == null || art.isEmpty ? null : art,
       fileModified: 0,
       favorite: false,
       playCount: 0,
@@ -301,9 +312,10 @@ class OnlineController extends Notifier<OnlineState> {
     try {
       final at = player.player.state.position;
       _urlOf.remove(t.videoId);
-      final url = await _stream(t.videoId);
-      _streaming[url] = t;
-      await player.reopenCurrent(url, at: at);
+      final urls = await _stream(t.videoId);
+      _streaming[urls.play] = t;
+      _analysis[urls.play] = urls.analyse;
+      await player.reopenCurrent(urls.play, at: at);
     } catch (_) {
       // Left as it is: tapping the song again in Online starts it afresh.
     } finally {

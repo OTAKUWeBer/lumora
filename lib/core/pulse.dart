@@ -6,6 +6,7 @@ import 'paths.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../online/controller.dart' show analysisFor, onlineFor;
 import '../theme/theme_controller.dart';
 import 'energy.dart';
 import 'player.dart';
@@ -52,6 +53,7 @@ class _PulseEngine {
   bool _decoding = false;
 
   /// One decode at a time; skipping through ten songs only analyses the one you land on.
+  /// Then the next song in the queue is analysed too, so its beats are ready when it starts.
   Future<void> _load(String path) async {
     _path = path;
     _map = null;
@@ -60,16 +62,44 @@ class _PulseEngine {
     try {
       final dir = await dataPath('energy');
       String? doing;
-      while (doing != _path && _path != null) {
-        doing = _path;
-        final map = await loadEnergy(doing!, dir);
-        if (_path == doing) _map = map;
+      while (_path != null) {
+        if (doing != _path) {
+          doing = _path;
+          final map = await _energyOf(doing!, dir, (opening) {
+            if (_path == doing && _map == null) _map = opening;
+          });
+          if (_path == doing) _map = map;
+          continue;
+        }
+        final next = _nextFile();
+        if (next == null || !_ready.add(next)) break;
+        if (_ready.length > 500) _ready.clear();
+        await loadEnergy(next, dir); // kept on disk for when it plays
       }
     } catch (e) {
       debugPrint('energy: $e');
     } finally {
       _decoding = false;
     }
+  }
+
+  /// Songs already analysed ahead of time in this run.
+  final _ready = <String>{};
+
+  Future<Uint8List?> _energyOf(String path, String dir, void Function(Uint8List) onStart) {
+    final song = onlineFor(path);
+    if (song == null) return loadEnergy(path, dir, onStart: onStart);
+    final small = analysisFor(path) ?? '';
+    return small.isEmpty ? Future.value(null) : loadEnergyOnline(small, song.videoId, dir, onStart: onStart);
+  }
+
+  /// The next song in the queue, if it is a file.
+  String? _nextFile() {
+    final s = ref.read(playerProvider);
+    final i = s.index + 1;
+    if (i <= 0 || i >= s.queue.length) return null;
+    final path = s.queue[i].path;
+    return path.startsWith('http') ? null : path;
   }
 
   void _tick() {
@@ -83,13 +113,12 @@ class _PulseEngine {
     }
     final track = now.current;
     final enabled = ref.read(reactiveProvider) && ref.read(motionProvider);
-    // Streams have no file to analyse: they get the gentle fallback motion.
     if (track != null && track.path != _path) {
-      if (track.path.startsWith('http')) {
-        _path = track.path;
-        _map = null;
-      } else {
+      if (!track.path.startsWith('http') || enabled) {
         _load(track.path);
+      } else {
+        // An online song costs a small download to analyse: only when the theme uses its beats.
+        _map = null;
       }
     }
 
