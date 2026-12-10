@@ -80,10 +80,11 @@ class LibraryScreen extends ConsumerWidget {
       tabs: [
         Tab(text: t.heading('Songs')),
         Tab(text: t.heading('Albums')),
+        Tab(text: t.heading('Artists')),
       ],
     );
     return DefaultTabController(
-      length: 2,
+      length: 3,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -114,6 +115,7 @@ class LibraryScreen extends ConsumerWidget {
                             children: [
                               _Songs(buttons: !wide),
                               const _Albums(),
+                              const _Artists(),
                             ],
                           ),
                         ),
@@ -582,6 +584,132 @@ class _ColumnHeads extends ConsumerWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// One artist: the album artist when a file names one, so features don't split an album.
+class _Artist {
+  _Artist(this.name);
+  final String name;
+  final tracks = <Track>[];
+  final albums = <String>{};
+  String? art;
+}
+
+final _compilation = RegExp(r'^(various( artists)?|va|v\.a\.)$', caseSensitive: false);
+
+/// Grouped once per library change, not on every rebuild.
+final _artistsProvider = Provider<List<_Artist>>((ref) => _artists(ref.watch(tracksProvider).value ?? const []));
+
+List<_Artist> _artists(List<Track> tracks) {
+  final by = <String, _Artist>{};
+  for (final t in tracks) {
+    // The album artist keeps an album together despite guest features, except on compilations.
+    final aa = t.albumArtist?.trim() ?? '';
+    final name = aa.isEmpty || _compilation.hasMatch(aa) ? t.artist : aa;
+    final a = by.putIfAbsent(name.toLowerCase(), () => _Artist(name));
+    a.tracks.add(t);
+    a.albums.add(t.album);
+    a.art ??= t.artPath;
+  }
+  return by.values.toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+}
+
+class _Artists extends ConsumerWidget {
+  const _Artists();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = ref.watch(themeProvider);
+    final artists = ref.watch(_artistsProvider);
+    if (artists.isEmpty) {
+      return Center(child: Text('No artists yet', style: TextStyle(color: t.textDim)));
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
+      itemCount: artists.length,
+      itemExtent: 72,
+      itemBuilder: (_, i) {
+        final a = artists[i];
+        final songs = a.tracks.length == 1 ? '1 song' : '${a.tracks.length} songs';
+        final albums = a.albums.length == 1 ? '1 album' : '${a.albums.length} albums';
+        return ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          leading: ClipOval(child: Artwork(path: a.art, size: 48)),
+          title: Text(a.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text('$songs · $albums', style: TextStyle(color: t.textDim, fontSize: 12.5)),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ArtistScreen(name: a.name))),
+        );
+      },
+    );
+  }
+}
+
+/// Every song by one artist, album by album.
+class ArtistScreen extends ConsumerWidget {
+  const ArtistScreen({super.key, required this.name});
+  final String name;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = ref.watch(themeProvider);
+    final a = ref.watch(_artistsProvider).where((x) => x.name.toLowerCase() == name.toLowerCase()).firstOrNull;
+    final tracks = [...?a?.tracks]
+      ..sort((x, y) {
+        final c = x.album.toLowerCase().compareTo(y.album.toLowerCase());
+        if (c != 0) return c;
+        return (x.discNo ?? 0) * 1000 + (x.trackNo ?? 0) - ((y.discNo ?? 0) * 1000 + (y.trackNo ?? 0));
+      });
+    final p = ref.read(playerProvider.notifier);
+    return Scaffold(
+      appBar: AppBar(backgroundColor: Colors.transparent, foregroundColor: t.text),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: Row(
+              children: [
+                ClipOval(child: Artwork(path: a?.art, size: 96)),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(t.heading(name), maxLines: 2, overflow: TextOverflow.ellipsis, style: t.display(30)),
+                      const SizedBox(height: 4),
+                      Text(
+                        [
+                          tracks.length == 1 ? '1 song' : '${tracks.length} songs',
+                          if (a != null) a.albums.length == 1 ? '1 album' : '${a.albums.length} albums',
+                        ].join(' · '),
+                        style: TextStyle(color: t.textDim),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (tracks.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              child: Row(
+                children: [
+                  FilledButton.icon(onPressed: () => p.playQueue(tracks), icon: const Icon(Icons.play_arrow_rounded), label: Text(t.heading('Play'))),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: () => p.playQueue([...tracks]..shuffle()),
+                    icon: const Icon(Icons.shuffle_rounded, size: 18),
+                    label: Text(t.heading('Shuffle')),
+                  ),
+                ],
+              ),
+            ),
+          for (var i = 0; i < tracks.length; i++) TrackTile(track: tracks[i], queue: tracks, index: i, maxPlays: 0),
+        ],
       ),
     );
   }

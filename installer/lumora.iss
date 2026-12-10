@@ -7,7 +7,7 @@
 ; Override the version from the command line: ISCC /DAppVersion=1.2.0 installer\lumora.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.0.2"
+  #define AppVersion "2.1.0"
 #endif
 #define AppName "Lumora"
 #define AppExe "lumora.exe"

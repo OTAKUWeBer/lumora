@@ -10,6 +10,8 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/pulse.dart';
 import '../../data/providers.dart';
+import '../../core/sound.dart';
+import '../now_playing/extras.dart';
 import '../../theme/lumora_theme.dart';
 import '../../theme/theme_controller.dart';
 import '../../theme/themes.dart';
@@ -58,6 +60,22 @@ class SettingsScreen extends ConsumerWidget {
 
         _Section(theme: t, title: 'Motion'),
         const Card(child: _MotionTiles()),
+        _Section(theme: t, title: 'Sound'),
+        Card(
+          child: ListTile(
+            leading: Icon(Icons.tune_rounded, color: t.accent),
+            title: const Text('Speed, equalizer and fades'),
+            subtitle: Text(
+              (() {
+                final s = ref.watch(soundProvider);
+                return [if (s.speed != 1) '${s.speed}× speed', s.eqOn ? s.preset : 'Equalizer off', if (s.fade > 0) '${s.fade} s fades'].join(' · ');
+              })(),
+              style: TextStyle(color: t.textDim),
+            ),
+            trailing: Icon(Icons.chevron_right_rounded, color: t.textDim),
+            onTap: () => showSound(context),
+          ),
+        ),
         _Section(theme: t, title: Platform.isAndroid ? 'Library' : 'Music folders'),
         Card(
           child: Column(

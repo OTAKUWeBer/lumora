@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- These icons are named from Dart (the notification buttons), so the release build's
+     resource shrinker can't see them in use. Keep them. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_lumora,@drawable/ic_np_*" />

@@ -19,8 +19,9 @@ Play your own music, or find any song online. No ads, no accounts, no tracking.
 - **Lyrics that follow the song.** Synced lyrics light up word by word. Tap a line to jump to it.
 - **Online when you want it.** Search for a song, tap to play it straight away, or download it to keep, with cover art and lyrics included.
 - **18 themes.** From warm and minimal to retro cassette, synthwave and terminal green. Some move with the beat of the music.
-- **A library that stays out of your way.** Fast search, albums, favourites, playlists and cover art everywhere.
-- **Feels at home on every device.** Lock-screen and notification controls on Android, media keys on Windows and Linux, and it keeps playing in the background.
+- **A library that stays out of your way.** Fast search, albums, artists, favourites, your own playlists and cover art everywhere.
+- **Play it your way.** Play next, an Up next list you can reorder, a sleep timer, playback speed, a 5-band equalizer with presets, and fades between songs.
+- **Feels at home on every device.** Lock-screen and notification controls on Android (with shuffle and repeat), media keys and controls on Windows and Linux, and it keeps playing in the background. It pauses for calls and other apps.
 - **Private by design.** Lumora only goes online when you use the Online section. There is nothing to sign in to.
 
 ## Screenshots

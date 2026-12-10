@@ -13,6 +13,7 @@ import 'app/shell.dart';
 import 'app/startup.dart';
 import 'core/player.dart';
 import 'core/pulse.dart';
+import 'core/sound.dart';
 import 'data/providers.dart';
 import 'theme/theme_controller.dart';
 
@@ -85,6 +86,7 @@ class _LumoraAppState extends ConsumerState<LumoraApp> {
   void initState() {
     super.initState();
     ref.read(startupProvider);
+    ref.read(soundProvider); // saved speed, equalizer and fades
     // Coming back to the app picks up songs downloaded in the meantime.
     _life = AppLifecycleListener(
       onResume: () => ref.read(scanProvider.notifier).refreshIfStale(),

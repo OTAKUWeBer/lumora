@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/theme_controller.dart';
 import '../theme/lumora_theme.dart';
 import 'player.dart';
+import 'sound.dart';
 
 class VolumeState {
   const VolumeState(this.level, this.muted);
@@ -48,7 +49,9 @@ class VolumeController extends Notifier<VolumeState> {
   /// Pushes the current level to the player. Also called once when the player starts.
   Future<void> apply() async {
     try {
-      await ref.read(playerProvider.notifier).player.setVolume(state.effective * 100);
+      // Fades between songs and equalizer boosts (Settings → Sound) scale the level down.
+      final sound = ref.exists(soundProvider) ? ref.read(soundProvider.notifier).level : 1.0;
+      await ref.read(playerProvider.notifier).player.setVolume(state.effective * sound * 100);
     } catch (_) {}
   }
 }

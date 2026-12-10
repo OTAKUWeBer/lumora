@@ -4,10 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/player.dart';
 import '../../data/db.dart';
 import '../../data/providers.dart';
+import '../../theme/lumora_theme.dart';
 import '../../theme/theme_controller.dart';
 import '../../widgets/art.dart';
+import '../../widgets/song_menu.dart';
 
-/// Smart playlists built from your own listening. Manual playlists arrive in milestone 7.
+/// Favourites and Glowing (built from your listening), then the playlists you made.
 class PlaylistsScreen extends ConsumerStatefulWidget {
   const PlaylistsScreen({super.key});
 
@@ -16,18 +18,69 @@ class PlaylistsScreen extends ConsumerStatefulWidget {
 }
 
 class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
-  int _sel = 0;
+  /// 'fav', 'glow', or the id of one of your playlists.
+  Object _sel = 'fav';
+
+  Future<void> _create() async {
+    final name = await askPlaylistName(context);
+    if (name == null) return;
+    final id = await ref.read(dbProvider).createPlaylist(name);
+    if (mounted) setState(() => _sel = id);
+  }
+
+  Future<void> _rename(PlaylistInfo l) async {
+    final name = await askPlaylistName(context, title: 'Rename playlist', initial: l.name, action: 'Rename');
+    if (name != null) await ref.read(dbProvider).renamePlaylist(l.id, name);
+  }
+
+  Future<void> _delete(PlaylistInfo l) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Delete “${l.name}”?'),
+        content: const Text('The playlist goes away. The songs stay in your library.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    await ref.read(dbProvider).deletePlaylist(l.id);
+    if (mounted) setState(() => _sel = 'fav');
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = ref.watch(themeProvider);
-    final lists = <(String, String, AsyncValue<List<Track>>)>[
-      ('Favourites', 'Songs you hearted', ref.watch(favoritesProvider)),
-      ('Glowing', 'Your most played, brightest first', ref.watch(mostPlayedProvider)),
-    ];
-    final (title, sub, data) = lists[_sel];
+    final listsAsync = ref.watch(playlistsProvider);
+    final mine = listsAsync.value ?? const <PlaylistInfo>[];
+    final own = _sel is int ? mine.where((l) => l.id == _sel).firstOrNull : null;
+    final sel = _sel is int && own == null && listsAsync.hasValue ? 'fav' : _sel; // deleted elsewhere
+
+    final AsyncValue<List<Track>> data = switch (sel) {
+      'glow' => ref.watch(mostPlayedProvider),
+      final int id => ref.watch(playlistTracksProvider(id)),
+      _ => ref.watch(favoritesProvider),
+    };
     final tracks = data.value ?? const <Track>[];
     final maxPlays = tracks.fold<int>(0, (m, x) => x.playCount > m ? x.playCount : m);
+    final touch = Theme.of(context).platform == TargetPlatform.android;
+
+    final cards = <Widget>[
+      _Card(theme: t, title: 'Favourites', sub: 'Songs you hearted', on: sel == 'fav', onTap: () => setState(() => _sel = 'fav')),
+      _Card(theme: t, title: 'Glowing', sub: 'Your most played', on: sel == 'glow', onTap: () => setState(() => _sel = 'glow')),
+      for (final l in mine)
+        _Card(
+          theme: t,
+          title: l.name,
+          sub: l.count == 1 ? '1 song' : '${l.count} songs',
+          art: l.artPath,
+          on: sel == l.id,
+          onTap: () => setState(() => _sel = l.id),
+        ),
+      _Card(theme: t, title: 'New playlist', sub: 'Make your own', icon: Icons.add_rounded, on: false, onTap: _create),
+    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -41,54 +94,38 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             scrollDirection: Axis.horizontal,
-            itemCount: lists.length,
+            itemCount: cards.length,
             separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (_, i) {
-              final on = i == _sel;
-              return GestureDetector(
-                onTap: () => setState(() => _sel = i),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 250),
-                  width: 210,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: on ? t.accent : t.surface,
-                    borderRadius: t.borderRadius,
-                    border: t.borderWidth > 0 ? Border.all(color: t.textDim, width: t.borderWidth) : null,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        t.heading(lists[i].$1),
-                        style: TextStyle(color: on ? t.onAccent : t.text, fontWeight: FontWeight.w700, fontSize: 16),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        lists[i].$2,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: on ? t.onAccent.withValues(alpha: .75) : t.textDim, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
+            itemBuilder: (_, i) => cards[i],
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 4),
+          padding: const EdgeInsets.fromLTRB(24, 16, 12, 4),
           child: Row(
             children: [
-              Text('${tracks.length} songs', style: TextStyle(color: t.textDim)),
+              Text(tracks.length == 1 ? '1 song' : '${tracks.length} songs', style: TextStyle(color: t.textDim)),
               const Spacer(),
-              if (tracks.isNotEmpty)
+              if (tracks.isNotEmpty) ...[
+                IconButton(
+                  tooltip: 'Shuffle',
+                  onPressed: () => ref.read(playerProvider.notifier).playQueue([...tracks]..shuffle()),
+                  icon: Icon(Icons.shuffle_rounded, color: t.text),
+                ),
                 TextButton.icon(
                   onPressed: () => ref.read(playerProvider.notifier).playQueue(tracks),
                   icon: const Icon(Icons.play_arrow_rounded),
                   label: Text(t.heading('Play')),
+                ),
+              ],
+              if (own != null)
+                PopupMenuButton<String>(
+                  tooltip: 'Playlist options',
+                  icon: Icon(Icons.more_vert_rounded, color: t.text),
+                  onSelected: (v) => v == 'rename' ? _rename(own) : _delete(own),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'rename', child: Text('Rename')),
+                    PopupMenuItem(value: 'delete', child: Text('Delete playlist')),
+                  ],
                 ),
             ],
           ),
@@ -96,20 +133,87 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
         Expanded(
           child: tracks.isEmpty
               ? Center(
-                  child: Text(
-                    _sel == 0 ? 'Tap the heart on a song to keep it here.' : 'Play some music and your favourites will start to glow.',
-                    style: TextStyle(color: t.textDim),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 32),
+                    child: Text(
+                      switch (sel) {
+                        'fav' => 'Tap the heart on a song to keep it here.',
+                        'glow' => 'Play some music and your favourites will start to glow.',
+                        _ => 'Empty for now. Press and hold a song${touch ? '' : ' (or right-click it)'} and choose Add to playlist.',
+                      },
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: t.textDim),
+                    ),
                   ),
                 )
               : ListView.builder(
-                  key: ValueKey(title + sub),
+                  key: ValueKey(sel),
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   itemCount: tracks.length,
                   itemExtent: 64,
-                  itemBuilder: (_, i) => TrackTile(track: tracks[i], queue: tracks, index: i, maxPlays: maxPlays),
+                  itemBuilder: (_, i) => TrackTile(track: tracks[i], queue: tracks, index: i, maxPlays: maxPlays, playlistId: own?.id),
                 ),
         ),
       ],
+    );
+  }
+}
+
+class _Card extends StatelessWidget {
+  const _Card({required this.theme, required this.title, required this.sub, required this.on, required this.onTap, this.art, this.icon});
+  final LumoraTheme theme;
+  final String title, sub;
+  final bool on;
+  final VoidCallback onTap;
+  final String? art;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = theme;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 250),
+        width: 210,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: on ? t.accent : t.surface,
+          borderRadius: t.borderRadius,
+          border: t.borderWidth > 0
+              ? Border.all(color: t.textDim, width: t.borderWidth)
+              : icon != null
+              ? Border.all(color: t.textDim.withValues(alpha: .35))
+              : null,
+        ),
+        child: Row(
+          children: [
+            if (icon != null) ...[Icon(icon, color: t.accent, size: 28), const SizedBox(width: 12)],
+            if (art != null) ...[Artwork(path: art, size: 48), const SizedBox(width: 12)],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    t.heading(title),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: on ? t.onAccent : t.text, fontWeight: FontWeight.w700, fontSize: 16),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: on ? t.onAccent.withValues(alpha: .75) : t.textDim, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

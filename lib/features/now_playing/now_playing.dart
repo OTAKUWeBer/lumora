@@ -16,6 +16,9 @@ import '../../theme/lumora_theme.dart';
 import '../../theme/theme_controller.dart';
 import '../../widgets/art.dart';
 import '../lyrics/lyrics_view.dart';
+import '../../core/sleep.dart';
+import '../../core/sound.dart';
+import 'extras.dart';
 
 class NowPlayingScreen extends ConsumerStatefulWidget {
   const NowPlayingScreen({super.key});
@@ -137,14 +140,14 @@ class _NowPlayingState extends ConsumerState<NowPlayingScreen> {
   }
 }
 
-class _TopBar extends StatelessWidget {
+class _TopBar extends ConsumerWidget {
   const _TopBar({required this.theme, required this.lyrics, required this.onLyrics});
   final LumoraTheme theme;
   final bool lyrics;
   final VoidCallback onLyrics;
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context, WidgetRef ref) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
     child: Row(
       children: [
@@ -153,6 +156,12 @@ class _TopBar extends StatelessWidget {
           icon: Icon(Icons.keyboard_arrow_down_rounded, color: theme.text, size: 30),
           onPressed: () => Navigator.pop(context),
         ),
+        IconButton(
+          tooltip: 'Sleep timer',
+          icon: Icon(Icons.bedtime_outlined, color: ref.watch(sleepProvider).on ? theme.accent : theme.text, size: 22),
+          onPressed: () => showSleepTimer(context),
+        ),
+        const SizedBox(width: 48), // balances the three buttons on the right, so the title stays centred
         const Spacer(),
         Text(
           'NOW PLAYING',
@@ -160,13 +169,97 @@ class _TopBar extends StatelessWidget {
         ),
         const Spacer(),
         IconButton(
-          tooltip: 'Lyrics (L)',
-          icon: Image.asset('assets/icons/nav_lyrics.png', width: 22, color: lyrics ? theme.accent : theme.text),
-          onPressed: onLyrics,
+          tooltip: 'Sound: speed, equalizer, fades',
+          icon: Icon(
+            Icons.tune_rounded,
+            color: (() {
+              final s = ref.watch(soundProvider);
+              return s.speed != 1 || s.eqOn || s.fade > 0 ? theme.accent : theme.text;
+            })(),
+            size: 22,
+          ),
+          onPressed: () => showSound(context),
         ),
+        IconButton(
+          tooltip: 'Up next',
+          icon: Icon(Icons.queue_music_rounded, color: theme.text, size: 24),
+          onPressed: () => showUpNext(context),
+        ),
+        _LyricsButton(theme: theme, on: lyrics, onTap: onLyrics),
       ],
     ),
   );
+}
+
+/// Lyrics are what people open most, so this one button sits on a gold disc,
+/// with a sing-along microphone.
+class _LyricsButton extends StatelessWidget {
+  const _LyricsButton({required this.theme, required this.on, required this.onTap});
+  final LumoraTheme theme;
+  final bool on;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: on ? 'Hide lyrics (L)' : 'Lyrics (L)',
+    onPressed: onTap,
+    icon: AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      width: 38,
+      height: 38,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: on ? theme.accent : Color.alphaBlend(theme.accent.withValues(alpha: .16), theme.bg),
+        border: Border.all(color: theme.accent.withValues(alpha: on ? 1 : .5)),
+      ),
+      // The grille is cut in the disc's colour.
+      child: CustomPaint(
+        painter: _MicPainter(on ? theme.onAccent : theme.accent, on ? theme.accent : Color.alphaBlend(theme.accent.withValues(alpha: .16), theme.bg)),
+      ),
+    ),
+  );
+}
+
+/// A handheld microphone tilted to the right: solid head with grille lines, a collar, a tapered handle.
+class _MicPainter extends CustomPainter {
+  const _MicPainter(this.color, this.cut);
+  final Color color;
+
+  /// The disc's colour, for the grille lines cut into the head.
+  final Color cut;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final u = size.width / 38; // drawn on a 38-unit grid, the disc's size
+    final head = Offset(22 * u, 15.5 * u);
+    final r = 5.6 * u;
+    const along = Offset(-0.7071, 0.7071); // from the head down the handle
+    const across = Offset(0.7071, 0.7071);
+    final fill = Paint()..color = color;
+    Offset pt(double t, double w) => head + along * t + across * w;
+    Path quad(double t0, double w0, double t1, double w1) => Path()
+      ..moveTo(pt(t0, w0).dx, pt(t0, w0).dy)
+      ..lineTo(pt(t1, w1).dx, pt(t1, w1).dy)
+      ..lineTo(pt(t1, -w1).dx, pt(t1, -w1).dy)
+      ..lineTo(pt(t0, -w0).dx, pt(t0, -w0).dy)
+      ..close();
+
+    canvas.drawCircle(head, r, fill);
+    final grille = Paint()
+      ..color = cut
+      ..strokeWidth = 1.1 * u;
+    for (final t in [-1.9 * u, 1.9 * u]) {
+      final half = math.sqrt(r * r - t * t) - .6 * u;
+      canvas.drawLine(head + along * t + across * half, head + along * t - across * half, grille);
+    }
+    canvas.drawPath(quad(r + .9 * u, 3.3 * u, r + 2.6 * u, 3.3 * u), fill); // collar
+    canvas.drawPath(quad(r + 3.4 * u, 2.4 * u, r + 12.5 * u, 1.5 * u), fill); // handle
+    canvas.drawCircle(pt(r + 12.5 * u, 0), 1.5 * u, fill);
+  }
+
+  @override
+  bool shouldRepaint(_MicPainter old) => old.color != color || old.cut != cut;
 }
 
 class _Info extends ConsumerWidget {

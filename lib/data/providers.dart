@@ -17,6 +17,8 @@ final tracksProvider = StreamProvider<List<Track>>((ref) => ref.watch(dbProvider
 final albumsProvider = StreamProvider<List<AlbumRow>>((ref) => ref.watch(dbProvider).watchAlbums());
 final favoritesProvider = StreamProvider<List<Track>>((ref) => ref.watch(dbProvider).watchFavorites());
 final mostPlayedProvider = StreamProvider<List<Track>>((ref) => ref.watch(dbProvider).watchMostPlayed());
+final playlistsProvider = StreamProvider<List<PlaylistInfo>>((ref) => ref.watch(dbProvider).watchPlaylists());
+final playlistTracksProvider = StreamProvider.autoDispose.family<List<Track>, int>((ref, id) => ref.watch(dbProvider).watchPlaylistTracks(id));
 final foldersProvider = StreamProvider<List<Folder>>((ref) => ref.watch(dbProvider).select(ref.watch(dbProvider).folders).watch());
 
 final scanProvider = NotifierProvider<ScanController, ScanProgress?>(ScanController.new);

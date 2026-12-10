@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'package:audio_service/audio_service.dart' as svc;
+import 'package:audio_session/audio_session.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart' hide Track;
@@ -89,6 +90,7 @@ class LumoraPlayer extends Notifier<NowState> {
         player.stream.playing.listen((p) {
           state = state.copyWith(playing: p);
           _syncOs();
+          if (p) _takeFocus();
         }),
       )
       ..add(
@@ -107,9 +109,11 @@ class LumoraPlayer extends Notifier<NowState> {
         }),
       )
       ..add(player.stream.completed.listen((_) => _syncOs()))
+      ..add(player.stream.rate.listen((_) => _syncOs())) // speed shown to the lockscreen's progress bar
       ..add(player.stream.error.listen(_onError))
       ..add(player.stream.position.listen(_countPlay));
     _initSmtc();
+    _initSession();
     ref.onDispose(() {
       for (final s in _subs) {
         s.cancel();
@@ -118,6 +122,49 @@ class LumoraPlayer extends Notifier<NowState> {
       player.dispose();
     });
     return const NowState();
+  }
+
+  AudioSession? _session;
+  bool _pausedByOther = false;
+
+  /// Android: ask for the audio like any music app, so Spotify or YouTube pause when
+  /// Lumora starts (instead of both playing at once), and Lumora pauses when they
+  /// start, during calls, and when headphones are unplugged.
+  Future<void> _initSession() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final s = await AudioSession.instance;
+      await s.configure(const AudioSessionConfiguration.music());
+      _session = s;
+      _subs
+        ..add(
+          s.interruptionEventStream.listen((e) {
+            if (e.type == AudioInterruptionType.duck) return; // Android lowers our volume by itself
+            if (e.begin) {
+              _pausedByOther = state.playing;
+              if (state.playing) player.pause();
+            } else {
+              // A call or short sound ended: carry on. Another player taking over for
+              // good (type unknown) never comes back here with a resume.
+              if (_pausedByOther && e.type == AudioInterruptionType.pause) player.play();
+              _pausedByOther = false;
+            }
+          }),
+        )
+        ..add(s.becomingNoisyEventStream.listen((_) => player.pause()));
+      if (state.playing) _takeFocus();
+    } catch (e) {
+      debugPrint('audio session: $e');
+    }
+  }
+
+  Future<void> _takeFocus() async {
+    final s = _session;
+    if (s == null) return;
+    _pausedByOther = false;
+    try {
+      if (!await s.setActive(true)) await player.pause(); // a phone call holds the audio
+    } catch (_) {}
   }
 
   /// Some files misreport their length in their headers. Once the decoder knows the
@@ -179,20 +226,26 @@ class LumoraPlayer extends Notifier<NowState> {
 
   Future<void> jump(int i) => player.jump(i);
 
-  Future<void> toggleShuffle() async {
-    final s = !state.shuffle;
-    await player.setShuffle(s);
-    state = state.copyWith(shuffle: s);
+  Future<void> toggleShuffle() => setShuffle(!state.shuffle);
+
+  Future<void> cycleRepeat() => setRepeat(RepeatMode2.values[(state.repeat.index + 1) % 3]);
+
+  /// Also called from the notification, the lockscreen and Windows' media controls.
+  Future<void> setShuffle(bool on) async {
+    if (on == state.shuffle) return;
+    await player.setShuffle(on);
+    state = state.copyWith(shuffle: on);
+    _syncOs();
   }
 
-  Future<void> cycleRepeat() async {
-    final next = RepeatMode2.values[(state.repeat.index + 1) % 3];
-    await player.setPlaylistMode(switch (next) {
+  Future<void> setRepeat(RepeatMode2 mode) async {
+    await player.setPlaylistMode(switch (mode) {
       RepeatMode2.off => PlaylistMode.none,
       RepeatMode2.all => PlaylistMode.loop,
       RepeatMode2.one => PlaylistMode.single,
     });
-    state = state.copyWith(repeat: next);
+    state = state.copyWith(repeat: mode);
+    _syncOs();
   }
 
   /// Adds a song to the end of the queue.
@@ -228,6 +281,26 @@ class LumoraPlayer extends Notifier<NowState> {
     await player.move(last, state.index + 1); // the playlist stream updates the queue
   }
 
+  // ── up next ───────────────────────────────────────────────
+  /// Indices are positions in the queue (the playlist stream updates it after each change).
+  Future<void> removeAt(int i) async {
+    if (i == state.index || i < 0 || i >= state.queue.length) return;
+    await player.remove(i);
+  }
+
+  /// Moves a song so it lands before the one now at [to] (ReorderableListView's indices).
+  Future<void> moveTo(int from, int to) async {
+    if (from == to || from == to - 1) return;
+    await player.move(from, to);
+  }
+
+  /// Empties everything after the song that is playing.
+  Future<void> clearUpNext() async {
+    for (var i = state.queue.length - 1; i > state.index; i--) {
+      await player.remove(i);
+    }
+  }
+
   /// Counts a play once 30 s (or half the song) has been heard.
   void _countPlay(Duration pos) {
     final t = state.current;
@@ -258,6 +331,18 @@ class LumoraPlayer extends Notifier<NowState> {
         rewindEnabled: false,
       ),
     );
+    // The shuffle and repeat buttons in Windows' media flyout.
+    _subs
+      ..add(_smtc!.shuffleChangeStream.listen(setShuffle))
+      ..add(
+        _smtc!.repeatModeChangeStream.listen(
+          (m) => setRepeat(switch (m) {
+            RepeatMode.track => RepeatMode2.one,
+            RepeatMode.list => RepeatMode2.all,
+            RepeatMode.none => RepeatMode2.off,
+          }),
+        ),
+      );
     _subs.add(
       _smtc!.buttonPressStream.listen((b) {
         switch (b) {
@@ -281,6 +366,15 @@ class LumoraPlayer extends Notifier<NowState> {
     final art = t.artPath != null ? Uri.file(t.artPath!).toString() : null;
     _smtc?.updateMetadata(MusicMetadata(title: t.title, artist: t.artist, album: t.album, albumArtist: t.albumArtist ?? t.artist, thumbnail: art));
     _smtc?.setPlaybackStatus(state.playing ? PlaybackStatus.playing : PlaybackStatus.paused);
+    if (_smtc != null) {
+      if (_smtc!.isShuffleEnabled != state.shuffle) _smtc!.setShuffleEnabled(state.shuffle);
+      final m = switch (state.repeat) {
+        RepeatMode2.off => RepeatMode.none,
+        RepeatMode2.all => RepeatMode.list,
+        RepeatMode2.one => RepeatMode.track,
+      };
+      if (_smtc!.repeatMode != m) _smtc!.setRepeatMode(m);
+    }
 
     final h = handler;
     if (h != null) {
@@ -298,11 +392,39 @@ class LumoraPlayer extends Notifier<NowState> {
         h.playbackState.value.copyWith(
           playing: state.playing,
           processingState: svc.AudioProcessingState.ready,
-          controls: [svc.MediaControl.skipToPrevious, state.playing ? svc.MediaControl.pause : svc.MediaControl.play, svc.MediaControl.skipToNext],
-          systemActions: const {svc.MediaAction.seek},
-          androidCompactActionIndices: const [0, 1, 2],
+          controls: [
+            svc.MediaControl.custom(
+              androidIcon: state.shuffle ? 'drawable/ic_np_shuffle' : 'drawable/ic_np_shuffle_off',
+              label: state.shuffle ? 'Shuffle on' : 'Shuffle off',
+              name: 'shuffle',
+            ),
+            svc.MediaControl.skipToPrevious,
+            state.playing ? svc.MediaControl.pause : svc.MediaControl.play,
+            svc.MediaControl.skipToNext,
+            svc.MediaControl.custom(
+              androidIcon: switch (state.repeat) {
+                RepeatMode2.off => 'drawable/ic_np_repeat_off',
+                RepeatMode2.all => 'drawable/ic_np_repeat',
+                RepeatMode2.one => 'drawable/ic_np_repeat_one',
+              },
+              label: switch (state.repeat) {
+                RepeatMode2.off => 'Repeat off',
+                RepeatMode2.all => 'Repeat all',
+                RepeatMode2.one => 'Repeat one',
+              },
+              name: 'repeat',
+            ),
+          ],
+          systemActions: const {svc.MediaAction.seek, svc.MediaAction.setShuffleMode, svc.MediaAction.setRepeatMode},
+          androidCompactActionIndices: const [1, 2, 3],
+          shuffleMode: state.shuffle ? svc.AudioServiceShuffleMode.all : svc.AudioServiceShuffleMode.none,
+          repeatMode: switch (state.repeat) {
+            RepeatMode2.off => svc.AudioServiceRepeatMode.none,
+            RepeatMode2.all => svc.AudioServiceRepeatMode.all,
+            RepeatMode2.one => svc.AudioServiceRepeatMode.one,
+          },
           updatePosition: player.state.position,
-          speed: state.playing ? 1.0 : 0.0,
+          speed: state.playing ? player.state.rate : 0.0,
         ),
       );
     }
@@ -325,6 +447,24 @@ class LumoraAudioHandler extends svc.BaseAudioHandler with svc.SeekHandler {
   Future<void> skipToPrevious() => _p.previous();
   @override
   Future<void> seek(Duration position) => _p.seek(position);
+
+  /// The shuffle and repeat buttons in the notification.
+  @override
+  Future<dynamic> customAction(String name, [Map<String, dynamic>? extras]) async {
+    if (name == 'shuffle') return _p.toggleShuffle();
+    if (name == 'repeat') return _p.cycleRepeat();
+  }
+
+  /// Lockscreen, headphones, cars and Linux media controls.
+  @override
+  Future<void> setShuffleMode(svc.AudioServiceShuffleMode shuffleMode) => _p.setShuffle(shuffleMode != svc.AudioServiceShuffleMode.none);
+
+  @override
+  Future<void> setRepeatMode(svc.AudioServiceRepeatMode repeatMode) => _p.setRepeat(switch (repeatMode) {
+    svc.AudioServiceRepeatMode.one => RepeatMode2.one,
+    svc.AudioServiceRepeatMode.none => RepeatMode2.off,
+    _ => RepeatMode2.all,
+  });
   @override
   Future<void> stop() async {
     await _p.player.pause();

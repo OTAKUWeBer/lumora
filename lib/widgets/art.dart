@@ -2,9 +2,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path/path.dart' as p;
 
 import 'live_bars.dart';
+import 'song_menu.dart';
 
 import '../core/player.dart';
 import '../data/db.dart';
@@ -66,7 +66,15 @@ String fmt(Duration d) {
 
 /// One track row. The small dot "glows" brighter the more you play it.
 class TrackTile extends ConsumerWidget {
-  const TrackTile({super.key, required this.track, required this.queue, required this.index, required this.maxPlays, this.showAlbum = true});
+  const TrackTile({
+    super.key,
+    required this.track,
+    required this.queue,
+    required this.index,
+    required this.maxPlays,
+    this.showAlbum = true,
+    this.playlistId,
+  });
 
   final Track track;
   final List<Track> queue;
@@ -75,6 +83,9 @@ class TrackTile extends ConsumerWidget {
 
   /// On a wide row the album gets its own column; inside an album it would only repeat.
   final bool showAlbum;
+
+  /// Set inside one of your playlists, so the menu can take the song out of it.
+  final int? playlistId;
 
   /// Width of the album column for a row this wide (0: no column, the album stays under the title).
   static double albumWidth(double row) => row < 700 ? 0 : (row * .3).clamp(160.0, 380.0);
@@ -165,31 +176,7 @@ class TrackTile extends ConsumerWidget {
     );
   }
 
-  Future<void> _options(BuildContext context, WidgetRef ref, LumoraTheme t) async {
-    final folder = p.dirname(track.path);
-    final hide = await showModalBottomSheet<bool>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(Icons.visibility_off_outlined, color: t.accent),
-              title: const Text('Hide this folder'),
-              subtitle: Text(
-                'Keeps every song in “${p.basename(folder)}” out of the library. Show it again in Settings.',
-                style: TextStyle(color: t.textDim),
-              ),
-              onTap: () => Navigator.pop(context, true),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-    if (hide == true) await ref.read(scanProvider.notifier).setHidden(folder, true);
-  }
+  void _options(BuildContext context, WidgetRef ref, LumoraTheme t) => showSongMenu(context, ref, track, playlistId: playlistId);
 }
 
 /// A Codex line illustration with a message, tinted by the theme.
