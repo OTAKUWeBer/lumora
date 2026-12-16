@@ -158,6 +158,11 @@ class LumoraPlayer extends Notifier<NowState> {
 
   AudioSession? _session;
 
+  /// How many times earbuds were unplugged (or a speaker disconnected). A song that
+  /// finishes loading afterwards opens paused rather than playing out loud.
+  int get unplugs => _unplugs;
+  int _unplugs = 0;
+
   /// A call, or another app's short sound, has the audio for now. Android says when it ends.
   bool _lostForNow = false;
 
@@ -178,7 +183,12 @@ class LumoraPlayer extends Notifier<NowState> {
       _session = s;
       _subs
         ..add(s.interruptionEventStream.listen(_onInterruption))
-        ..add(s.becomingNoisyEventStream.listen((_) => pause()));
+        ..add(
+          s.becomingNoisyEventStream.listen((_) {
+            _unplugs++;
+            pause();
+          }),
+        );
       if (state.playing) _keepFocus();
     } catch (e) {
       debugPrint('audio session: $e');
@@ -416,10 +426,19 @@ class LumoraPlayer extends Notifier<NowState> {
   }
 
   // ── commands ─────────────────────────────────────────────
-  /// [keepOrder]: the list is already in shuffled order (reopening the queue), so it is
-  /// not shuffled a second time.
-  Future<void> playQueue(List<Track> tracks, {int start = 0, bool keepOrder = false}) async {
+  /// How many queues have been started (a song tapped, Play all, …). Work that takes a
+  /// while, like getting an online song ready, checks it was not replaced meanwhile:
+  /// a song that finishes loading must not take over from one chosen after it.
+  int get queueStarts => _queueStarts;
+  int _queueStarts = 0;
+
+  /// [reopen]: the same queue opened again (a renewed online address, a stuck song).
+  /// It is already in shuffled order, and doesn't count as a new start.
+  /// [autoplay] false opens it paused.
+  Future<void> playQueue(List<Track> tracks, {int start = 0, bool reopen = false, bool autoplay = true}) async {
     if (tracks.isEmpty) return;
+    if (!reopen) _queueStarts++;
+    final mine = _queueStarts;
     start = start.clamp(0, tracks.length - 1);
     final medias = [for (final t in tracks) Media(t.path)];
     _byUri
@@ -428,10 +447,11 @@ class LumoraPlayer extends Notifier<NowState> {
     state = state.copyWith(queue: tracks, index: start);
     _unpark();
     // During a call the songs are lined up, and start once it ends.
-    final go = await _mayPlay();
+    final go = autoplay && await _mayPlay();
     await _freshOutput();
+    if (mine != _queueStarts) return; // another song was tapped meanwhile: the latest tap wins
     await player.open(Playlist(medias, index: start), play: go);
-    if (state.shuffle && !keepOrder) await player.setShuffle(true);
+    if (state.shuffle && !reopen) await player.setShuffle(true);
     _syncOs();
   }
 
@@ -523,6 +543,9 @@ class LumoraPlayer extends Notifier<NowState> {
     }
     _syncOs();
   }
+
+  /// Still waiting to carry on by itself (not paused by the user or an unplug meanwhile).
+  bool get waitingForInternet => _netWait;
 
   void _unpark() {
     _parkedAt = null;
@@ -645,11 +668,13 @@ class LumoraPlayer extends Notifier<NowState> {
     if (cur == null) return;
     final index = state.index;
     final queue = [for (var i = 0; i < state.queue.length; i++) i == index ? cur.copyWith(path: newPath) : state.queue[i]];
-    await playQueue(queue, start: index, keepOrder: true);
+    await playQueue(queue, start: index, reopen: true);
+    final starts = _queueStarts;
     if (at > const Duration(seconds: 3)) {
       try {
         await player.stream.duration.firstWhere((d) => d > Duration.zero).timeout(const Duration(seconds: 20));
-        await player.seek(at);
+        // Only if that song is still the one playing: another may have been chosen meanwhile.
+        if (_queueStarts == starts && state.current?.path == newPath) await player.seek(at);
       } catch (_) {}
     }
   }

@@ -310,6 +310,11 @@ class OnlineController extends Notifier<OnlineState> {
     // (a record's `.wait` would wrap it). The cover never fails, it is just left out.
     final cover = cacheCover(t, await dataPath('online_art'));
     final urls = await _stream(t.videoId);
+    // A known address needs no internet to look up, but does to play: without internet,
+    // say so instead of stopping what plays for a song that can't load.
+    if (!await _reachable(urls.play)) {
+      throw const FriendlyError('Could not reach the service. Check the connection.', code: 'OFFLINE');
+    }
     final art = await cover;
     _streaming[urls.play] = t;
     _analysis[urls.play] = urls.analyse;
@@ -328,27 +333,46 @@ class OnlineController extends Notifier<OnlineState> {
     );
   }
 
+  static Future<bool> _reachable(String url) async {
+    try {
+      return (await InternetAddress.lookup(Uri.parse(url).host).timeout(const Duration(seconds: 4))).isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Plays an online song straight away, without saving it. The songs after it in [from]
   /// (the search results by default) follow on.
   Future<void> play(OnlineTrack wanted, {List<OnlineTrack>? from}) async {
     final id = ++_playId;
+    final player = ref.read(playerProvider.notifier);
+    final starts = player.queueStarts, unplugs = player.unplugs;
+    // Something else was chosen while this one got ready (a slow connection can take a
+    // minute): that one keeps playing.
+    bool replaced() => id != _playId || player.queueStarts != starts;
     state = state.copyWith(loading: wanted.url, playErrors: {...state.playErrors}..remove(wanted.url));
     try {
       await _ensureTools();
-      if (id != _playId) return;
+      if (replaced()) return _doneLoading(id);
       final track = await _playable(wanted);
-      if (id != _playId) return; // another song was chosen meanwhile
+      if (replaced()) return _doneLoading(id);
       final list = from ?? state.results;
       final at = list.indexWhere((r) => r.url == wanted.url);
       _upNext
         ..clear()
         ..addAll(at < 0 ? const [] : list.skip(at + 1));
-      await ref.read(playerProvider.notifier).playQueue([track]);
-      if (id == _playId) state = state.copyWith(loading: '');
+      // Earbuds pulled out while it got ready: open it paused, not out loud.
+      await player.playQueue([track], autoplay: player.unplugs == unplugs);
+      _doneLoading(id);
     } catch (e) {
-      if (id != _playId) return;
+      if (replaced()) return _doneLoading(id);
       state = state.copyWith(loading: '', playErrors: {...state.playErrors, wanted.url: errorText(e)});
     }
+  }
+
+  /// Clears the "getting ready" mark, unless a newer online song has it now.
+  void _doneLoading(int id) {
+    if (id == _playId) state = state.copyWith(loading: '');
   }
 
   final _upNext = Queue<OnlineTrack>();
@@ -360,14 +384,17 @@ class OnlineController extends Notifier<OnlineState> {
     final ps = ref.read(playerProvider);
     final cur = ps.current;
     if (cur == null || onlineFor(cur.path) == null || ps.index != ps.queue.length - 1) return;
+    final player = ref.read(playerProvider.notifier);
+    final starts = player.queueStarts;
     _queueing = true;
     try {
       for (var tries = 0; tries < 3 && _upNext.isNotEmpty && id == _playId; tries++) {
         final next = _upNext.removeFirst();
         try {
           final track = await _playable(next);
-          if (id != _playId) return;
-          await ref.read(playerProvider.notifier).append(track);
+          // Only behind the same online queue, never into one chosen meanwhile.
+          if (id != _playId || player.queueStarts != starts) return;
+          await player.append(track);
           return;
         } on FriendlyError catch (e) {
           // No internet: keep it for later. Anything else: try the one after it.
@@ -389,10 +416,12 @@ class OnlineController extends Notifier<OnlineState> {
   /// starts it if the queue ran out meanwhile.
   void _retryWhenOnline(int id) {
     final player = ref.read(playerProvider.notifier)..waitForInternet(true);
+    final starts = player.queueStarts;
     final until = DateTime.now().add(const Duration(minutes: 10));
     _netRetry?.cancel();
     _netRetry = Timer.periodic(const Duration(seconds: 4), (t) async {
-      if (id != _playId || DateTime.now().isAfter(until)) return t.cancel();
+      // Stop waiting once something else was chosen (that also ends the player's wait).
+      if (id != _playId || player.queueStarts != starts || DateTime.now().isAfter(until)) return t.cancel();
       try {
         if ((await InternetAddress.lookup('music.youtube.com').timeout(const Duration(seconds: 3))).isEmpty) return;
       } catch (_) {
@@ -402,8 +431,9 @@ class OnlineController extends Notifier<OnlineState> {
       final ended = player.player.state.completed;
       final before = ref.read(playerProvider).queue.length;
       await _queueNext(id);
-      if (id != _playId || _netRetry?.isActive == true) return; // failed again: a new wait started
-      if (ended && ref.read(playerProvider).queue.length > before) {
+      if (id != _playId || player.queueStarts != starts || _netRetry?.isActive == true) return; // moved on, or a new wait started
+      // Starts it only if still waiting for it: not after a pause or an unplug meanwhile.
+      if (ended && player.waitingForInternet && ref.read(playerProvider).queue.length > before) {
         await player.jump(before);
       } else {
         player.waitForInternet(false);
@@ -424,12 +454,13 @@ class OnlineController extends Notifier<OnlineState> {
     if (t == null || streamIsFresh(cur.path)) return;
     _refreshing = true;
     try {
-      final at = player.player.state.position;
       _urlOf.remove(t.videoId);
       final urls = await _stream(t.videoId);
       _streaming[urls.play] = t;
       _analysis[urls.play] = urls.analyse;
-      await player.reopenCurrent(urls.play, at: at);
+      // Only for the song it was asked for: another song may be playing by now.
+      if (ref.read(playerProvider).current?.path != cur.path) return;
+      await player.reopenCurrent(urls.play, at: player.player.state.position);
     } catch (_) {
       // Left as it is: tapping the song again in Online starts it afresh.
     } finally {

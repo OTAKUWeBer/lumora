@@ -61,8 +61,8 @@ Every push and pull request is checked automatically (`flutter analyze` and `flu
 Releases are built by GitHub, not on anyone's computer. A maintainer pushes a version tag:
 
 ```bash
-git tag v2.1.1
-git push origin v2.1.1
+git tag v2.1.2
+git push origin v2.1.2
 ```
 
 The **Release** workflow then builds Android, Windows and Linux, and publishes them with checksums. The Android signing key is stored as an encrypted repository secret and is never part of the code. To try the build without publishing, run the Release workflow by hand from the Actions tab.
