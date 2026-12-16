@@ -57,9 +57,9 @@ Future<T> _guard<T>(Future<T> Function() work) async {
   } on TimeoutException {
     throw const FriendlyError('That took too long and was stopped. Check the connection and try again.', code: 'TIMEOUT');
   } on SocketException {
-    throw const FriendlyError('Could not reach the service. Check the connection.');
+    throw const FriendlyError('Could not reach the service. Check the connection.', code: 'OFFLINE');
   } on http.ClientException {
-    throw const FriendlyError('Could not reach the service. Check the connection.');
+    throw const FriendlyError('Could not reach the service. Check the connection.', code: 'OFFLINE');
   }
 }
 
@@ -143,6 +143,92 @@ Future<List<OnlineTrack>> _searchSongs(String query) async {
   final rows = sections.expand((section) => _list(dig(section, ['musicShelfRenderer', 'contents'])));
   return rows.map(_parseSong).whereType<OnlineTrack>().toList();
 }
+
+/// One song of a play queue (a radio, or a playlist played as a queue).
+OnlineTrack? _parseQueueItem(dynamic item) {
+  final v =
+      dig(item, ['playlistPanelVideoRenderer']) ?? dig(item, ['playlistPanelVideoWrapperRenderer', 'primaryRenderer', 'playlistPanelVideoRenderer']);
+  final videoId = dig(v, ['videoId']);
+  if (videoId is! String || !_videoIdPattern.hasMatch(videoId)) return null;
+  // Songs and music videos only: no podcast episodes or uploads.
+  final kind = _str(
+    dig(v, ['navigationEndpoint', 'watchEndpoint', 'watchEndpointMusicSupportedConfigs', 'watchEndpointMusicConfig', 'musicVideoType']),
+  );
+  if (kind.isNotEmpty && !kind.endsWith('_ATV') && !kind.endsWith('_OMV')) return null;
+  String pageType(dynamic run) => _str(
+    dig(run, ['navigationEndpoint', 'browseEndpoint', 'browseEndpointContextSupportedConfigs', 'browseEndpointContextMusicConfig', 'pageType']),
+  );
+  final runs = _list(dig(v, ['longBylineText', 'runs']));
+  final linked = runs.where((r) => pageType(r).endsWith('ARTIST')).map((r) => _str(dig(r, ['text']))).toList();
+  // Without links, the artists are the text before the first bullet.
+  final plain = runs.map((r) => _str(dig(r, ['text']))).takeWhile((t) => t.trim() != '•').join().trim();
+  final album = runs.where((r) => pageType(r).endsWith('ALBUM')).map((r) => _str(dig(r, ['text']))).firstOrNull ?? '';
+  final length = _str(dig(v, ['lengthText', 'runs', 0, 'text']));
+  final thumb = _str(dig(v, ['thumbnail', 'thumbnails', -1, 'url']));
+  final title = _str(dig(v, ['title', 'runs', 0, 'text']));
+  return OnlineTrack(
+    url: 'https://music.youtube.com/watch?v=$videoId',
+    title: title.isEmpty ? 'Untitled' : title,
+    artist: linked.isNotEmpty ? linked.join(', ') : plain,
+    album: album,
+    duration: RegExp(r'^(\d+:)?\d+:\d\d$').hasMatch(length) ? _clockSeconds(length) : 0,
+    cover: thumb.replaceFirst(RegExp(r'=w\d+-h\d+[^/]*$'), '=w544-h544-l90-rj'),
+    videoId: videoId,
+  );
+}
+
+Future<List<OnlineTrack>> _queueOf(Map<String, Object> body) async {
+  final answer = await _ytMusic('next', {...body, 'isAudioOnly': true});
+  final items = _list(
+    dig(answer, [
+      'contents',
+      'singleColumnMusicWatchNextResultsRenderer',
+      'tabbedRenderer',
+      'watchNextTabbedResultsRenderer',
+      'tabs',
+      0,
+      'tabRenderer',
+      'content',
+      'musicQueueRenderer',
+      'content',
+      'playlistPanelRenderer',
+      'contents',
+    ]),
+  );
+  return items.map(_parseQueueItem).whereType<OnlineTrack>().toList();
+}
+
+/// Songs like [seed] ("title artist"), from YouTube Music's radio for it.
+Future<List<OnlineTrack>> _radio(String seed) async {
+  final first = (await _searchSongs(seed)).firstOrNull;
+  if (first == null) return const [];
+  final songs = await _queueOf({'videoId': first.videoId, 'playlistId': 'RDAMVM${first.videoId}', 'params': 'wAEB'});
+  return songs.where((s) => s.videoId != first.videoId).toList();
+}
+
+/// The most played songs right now where the user is: the first chart on YouTube Music's charts page.
+Future<List<OnlineTrack>> _chart() async {
+  final answer = await _ytMusic('browse', {'browseId': 'FEmusic_charts'});
+  final sections = _list(
+    dig(answer, ['contents', 'singleColumnBrowseResultsRenderer', 'tabs', 0, 'tabRenderer', 'content', 'sectionListRenderer', 'contents']),
+  );
+  final list = sections
+      .expand((s) => _list(dig(s, ['musicCarouselShelfRenderer', 'contents'])))
+      .map((x) => _str(dig(x, ['musicTwoRowItemRenderer', 'navigationEndpoint', 'browseEndpoint', 'browseId'])))
+      .firstWhere((id) => id.startsWith('VL'), orElse: () => '');
+  if (list.isEmpty) return const [];
+  return _queueOf({'playlistId': list.substring(2)});
+}
+
+/// A few songs to show before anything is typed: songs like [seed] ("title artist"),
+/// or, with no seed or nothing found for it, what is popular today.
+Future<OnlineList> suggestOnline(String? seed) => _guard(() async {
+  if (seed != null) {
+    final like = await _radio(seed);
+    if (like.length >= 5) return OnlineList('like', like.take(20).toList());
+  }
+  return OnlineList('popular', (await _chart()).take(20).toList());
+});
 
 String _lrcStamp(double milliseconds) {
   final minutes = (milliseconds / 60000).floor();

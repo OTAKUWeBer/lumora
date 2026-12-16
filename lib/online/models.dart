@@ -29,6 +29,30 @@ class OnlineTrack {
 
   /// YouTube Music id, or '' for a Spotify track that is matched at download time.
   final String videoId;
+
+  Map<String, Object> toJson() => {
+    'url': url,
+    'title': title,
+    'artist': artist,
+    'album': album,
+    'duration': duration,
+    'cover': cover,
+    'videoId': videoId,
+  };
+
+  static OnlineTrack? fromJson(dynamic j) {
+    if (j is! Map || j['url'] is! String || j['videoId'] is! String) return null;
+    String text(String k) => j[k] is String ? j[k] as String : '';
+    return OnlineTrack(
+      url: text('url'),
+      title: text('title'),
+      artist: text('artist'),
+      album: text('album'),
+      duration: (j['duration'] as num?)?.toDouble() ?? 0,
+      cover: text('cover'),
+      videoId: text('videoId'),
+    );
+  }
 }
 
 class OnlineList {
@@ -51,7 +75,8 @@ class FriendlyError implements Exception {
   const FriendlyError(this.message, {this.code = ''});
   final String message;
 
-  /// 'MISSING' when a program was not found, 'TIMEOUT' when it took too long.
+  /// 'MISSING' when a program was not found, 'TIMEOUT' when it took too long,
+  /// 'OFFLINE' when the service could not be reached.
   final String code;
 
   @override

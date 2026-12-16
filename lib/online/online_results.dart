@@ -50,11 +50,22 @@ class OnlineResults extends ConsumerWidget {
       ),
     );
 
+    final picking = query.trim().isEmpty && s.picks.isNotEmpty;
     final Widget body;
     if (Platform.isAndroid && !ready) {
       body = const SizedBox.shrink();
+    } else if (picking) {
+      body = ListView.builder(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 24),
+        itemExtent: 68,
+        itemCount: s.picks.length,
+        itemBuilder: (_, i) => _Row(theme: t, track: s.picks[i], state: s, ready: ready, from: s.picks),
+      );
     } else if (query.trim().isEmpty) {
-      body = message('Type a song and artist, or paste a Spotify or YouTube link, then press Enter.');
+      body = s.loadingPicks
+          ? message('Finding some songs for you…')
+          : message('Type a song and artist, or paste a Spotify or YouTube link, then press Enter.');
     } else if (s.searching) {
       body = message('Searching online…');
     } else if (!current) {
@@ -71,7 +82,7 @@ class OnlineResults extends ConsumerWidget {
         padding: const EdgeInsets.fromLTRB(8, 0, 8, 24),
         itemExtent: 68,
         itemCount: s.results.length,
-        itemBuilder: (_, i) => _Row(theme: t, track: s.results[i], state: s, ready: ready),
+        itemBuilder: (_, i) => _Row(theme: t, track: s.results[i], state: s, ready: ready, from: s.results),
       );
     }
 
@@ -86,7 +97,18 @@ class OnlineResults extends ConsumerWidget {
               await c.install(update: update);
               // Carry on with what was typed while it was off.
               if (query.trim().isNotEmpty) c.search(query);
+              c.loadPicks();
             },
+          ),
+        if (picking && (ready || !Platform.isAndroid))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 6, 16, 6),
+            child: Text(
+              s.picksTitle.isEmpty ? 'Some songs to start with' : s.picksTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: t.textDim, fontSize: 12.5),
+            ),
           ),
         if (current && s.results.isNotEmpty && !s.searching && (ready || !Platform.isAndroid))
           Padding(
@@ -182,11 +204,14 @@ class _ToolsCard extends StatelessWidget {
 }
 
 class _Row extends ConsumerWidget {
-  const _Row({required this.theme, required this.track, required this.state, required this.ready});
+  const _Row({required this.theme, required this.track, required this.state, required this.ready, required this.from});
   final LumoraTheme theme;
   final OnlineTrack track;
   final OnlineState state;
   final bool ready;
+
+  /// The list this row is in: the songs after it play next.
+  final List<OnlineTrack> from;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -209,7 +234,7 @@ class _Row extends ConsumerWidget {
         }
       }
       if (isCurrent) return ref.read(playerProvider.notifier).toggle();
-      await c.play(track);
+      await c.play(track, from: from);
     }
 
     final Widget action = switch (j?.state) {

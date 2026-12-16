@@ -43,7 +43,7 @@ class SleepTimer extends Notifier<SleepState> {
   void after(Duration d) {
     _stop();
     _timer = Timer(d, () {
-      ref.read(playerProvider.notifier).player.pause();
+      ref.read(playerProvider.notifier).pause();
       state = const SleepState();
     });
     state = SleepState(endsAt: DateTime.now().add(d));

@@ -24,6 +24,13 @@ class _OnlineScreenState extends ConsumerState<OnlineScreen> {
   Timer? _debounce;
 
   @override
+  void initState() {
+    super.initState();
+    // Songs to show before anything is typed (kept for a day).
+    Future.microtask(() => ref.read(onlineProvider.notifier).loadPicks());
+  }
+
+  @override
   void dispose() {
     _debounce?.cancel();
     _c.dispose();

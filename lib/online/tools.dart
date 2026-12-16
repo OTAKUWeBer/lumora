@@ -48,7 +48,7 @@ Future<String> run(String program, List<String> args, Duration timeout, {void Fu
   if (code != 0) {
     final lines = '$out\n$err'.split(RegExp(r'\r?\n')).map((line) => line.trim()).where((line) => line.isNotEmpty).toList();
     final last = lines.isEmpty ? '$program failed ($code).' : lines.last;
-    throw FriendlyError(last.length > 200 ? last.substring(0, 200) : last);
+    throw _toolError(last.length > 200 ? last.substring(0, 200) : last);
   }
   return out.toString();
 }
@@ -318,9 +318,18 @@ Future<String> _phoneRun(List<String> args, Duration timeout) async {
     await _phone.invokeMethod('kill', {'id': id}).catchError((_) => null);
     rethrow;
   } on PlatformException catch (e) {
-    throw FriendlyError(_phoneError(e, 'yt-dlp could not do that.'));
+    throw _toolError(_phoneError(e, 'yt-dlp could not do that.'));
   }
 }
+
+final _offline = RegExp(
+  r'getaddrinfo|resolve|name resolution|No address associated|Network is unreachable|urlopen error|Connection (refused|reset)|timed out',
+  caseSensitive: false,
+);
+
+/// yt-dlp's error, marked 'OFFLINE' when it could not reach the internet.
+FriendlyError _toolError(String text) =>
+    _offline.hasMatch(text) ? const FriendlyError('Could not reach the service. Check the connection.', code: 'OFFLINE') : FriendlyError(text);
 
 /// The last "ERROR:" line yt-dlp printed, or a plain fallback.
 String _phoneError(PlatformException e, String fallback) {

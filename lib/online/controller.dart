@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart' show InsertMode;
@@ -38,7 +39,15 @@ class OnlineState {
     this.jobs = const {},
     this.loading = '',
     this.playErrors = const {},
+    this.picks = const [],
+    this.picksTitle = '',
+    this.loadingPicks = false,
   });
+
+  /// A few songs shown before anything is typed, and what they are.
+  final List<OnlineTrack> picks;
+  final String picksTitle;
+  final bool loadingPicks;
 
   /// Url of the song being prepared for playing, or ''.
   final String loading;
@@ -71,7 +80,13 @@ class OnlineState {
     Map<String, Job>? jobs,
     String? loading,
     Map<String, String>? playErrors,
+    List<OnlineTrack>? picks,
+    String? picksTitle,
+    bool? loadingPicks,
   }) => OnlineState(
+    picks: picks ?? this.picks,
+    picksTitle: picksTitle ?? this.picksTitle,
+    loadingPicks: loadingPicks ?? this.loadingPicks,
     loading: loading ?? this.loading,
     playErrors: playErrors ?? this.playErrors,
     tools: tools ?? this.tools,
@@ -135,7 +150,10 @@ class OnlineController extends Notifier<OnlineState> {
       _queueNext(_playId);
     });
     ref.listen(playerProvider.select((s) => s.playing), (was, now) {
-      if (now && was == false) _refreshIfExpired();
+      if (now && was == false) {
+        _refreshIfExpired();
+        _queueNext(_playId); // in case it could not be done without internet
+      }
     });
     return const OnlineState();
   }
@@ -150,7 +168,8 @@ class OnlineController extends Notifier<OnlineState> {
 
   Future<void> checkTools_() async {
     if (!onlineSupported) return;
-    state = state.copyWith(tools: await checkTools());
+    final tools = await checkTools(); // first, so a newer state is not overwritten
+    state = state.copyWith(tools: tools);
   }
 
   Future<void>? _installing;
@@ -163,9 +182,11 @@ class OnlineController extends Notifier<OnlineState> {
       await installTools((m) {
         if (m.isNotEmpty) state = state.copyWith(installing: m);
       }, update: update);
-      state = state.copyWith(installing: '', tools: await checkTools());
+      final tools = await checkTools();
+      state = state.copyWith(installing: '', tools: tools);
     } catch (e) {
-      state = state.copyWith(installing: '', installError: errorText(e), tools: await checkTools());
+      final tools = await checkTools();
+      state = state.copyWith(installing: '', installError: errorText(e), tools: tools);
     } finally {
       _installing = null;
     }
@@ -207,6 +228,60 @@ class OnlineController extends Notifier<OnlineState> {
     }
   }
 
+  bool _picking = false;
+
+  /// Fills [OnlineState.picks]: songs like one the user plays a lot (a different one each
+  /// day), or today's popular songs for an empty library. Kept for a day, so opening
+  /// Online is instant and works with no internet.
+  Future<void> loadPicks() async {
+    if (state.tools == null) await checkTools_();
+    if (Platform.isAndroid && !(state.tools?.ready ?? false)) return; // online mode is off
+    if (_picking) return;
+    _picking = true;
+    try {
+      final prefs = ref.read(prefsProvider);
+      final now = DateTime.now();
+      DateTime? savedAt;
+      try {
+        final saved = jsonDecode(prefs.getString('online_picks') ?? '{}');
+        savedAt = DateTime.fromMillisecondsSinceEpoch((saved['at'] as num?)?.toInt() ?? 0);
+        final tracks = _list(saved['tracks']).map(OnlineTrack.fromJson).whereType<OnlineTrack>().toList();
+        if (tracks.isNotEmpty && state.picks.isEmpty) state = state.copyWith(picks: tracks, picksTitle: '${saved['title'] ?? ''}');
+      } catch (_) {}
+      if (state.picks.isNotEmpty && savedAt != null && now.difference(savedAt) < const Duration(days: 1)) return;
+
+      state = state.copyWith(loadingPicks: true);
+      String? seed;
+      var title = 'Popular today';
+      final top = await ref.read(dbProvider).topTracks(7);
+      final known = top.where((t) => t.artist.trim().isNotEmpty && t.artist != 'Unknown artist').toList();
+      if (known.isNotEmpty) {
+        final t = known[now.difference(DateTime(2024)).inDays % known.length];
+        seed = '${t.title} ${t.artist}';
+        title = 'Because you like ${t.artist.split(RegExp(r',|&| feat\.| ft\.', caseSensitive: false)).first.trim()}';
+      }
+      final found = await suggestOnline(seed);
+      if (found.tracks.isEmpty) return;
+      if (found.name == 'popular') title = 'Popular today';
+      state = state.copyWith(picks: found.tracks, picksTitle: title);
+      await prefs.setString(
+        'online_picks',
+        jsonEncode({
+          'at': now.millisecondsSinceEpoch,
+          'title': title,
+          'tracks': [for (final t in found.tracks) t.toJson()],
+        }),
+      );
+    } catch (_) {
+      // No internet: the saved songs stay, however old; with none, the search hint shows.
+    } finally {
+      _picking = false;
+      if (state.loadingPicks) state = state.copyWith(loadingPicks: false);
+    }
+  }
+
+  static List<dynamic> _list(dynamic v) => v is List ? v : const [];
+
   int _playId = 0;
 
   /// Stream addresses already looked up, by song id. Each is good for a few hours.
@@ -231,7 +306,11 @@ class OnlineController extends Notifier<OnlineState> {
   /// A player track for an online song: stream address, cover, and the song's details.
   Future<Track> _playable(OnlineTrack wanted) async {
     final t = await resolveOnline(wanted);
-    final (urls, art) = await (_stream(t.videoId), cacheCover(t, await dataPath('online_art'))).wait;
+    // Side by side, but awaited one by one: a failure then comes through as itself
+    // (a record's `.wait` would wrap it). The cover never fails, it is just left out.
+    final cover = cacheCover(t, await dataPath('online_art'));
+    final urls = await _stream(t.videoId);
+    final art = await cover;
     _streaming[urls.play] = t;
     _analysis[urls.play] = urls.analyse;
     return Track(
@@ -249,8 +328,9 @@ class OnlineController extends Notifier<OnlineState> {
     );
   }
 
-  /// Plays an online song straight away, without saving it. The results after it follow on.
-  Future<void> play(OnlineTrack wanted) async {
+  /// Plays an online song straight away, without saving it. The songs after it in [from]
+  /// (the search results by default) follow on.
+  Future<void> play(OnlineTrack wanted, {List<OnlineTrack>? from}) async {
     final id = ++_playId;
     state = state.copyWith(loading: wanted.url, playErrors: {...state.playErrors}..remove(wanted.url));
     try {
@@ -258,10 +338,11 @@ class OnlineController extends Notifier<OnlineState> {
       if (id != _playId) return;
       final track = await _playable(wanted);
       if (id != _playId) return; // another song was chosen meanwhile
-      final at = state.results.indexWhere((r) => r.url == wanted.url);
+      final list = from ?? state.results;
+      final at = list.indexWhere((r) => r.url == wanted.url);
       _upNext
         ..clear()
-        ..addAll(at < 0 ? const [] : state.results.skip(at + 1));
+        ..addAll(at < 0 ? const [] : list.skip(at + 1));
       await ref.read(playerProvider.notifier).playQueue([track]);
       if (id == _playId) state = state.copyWith(loading: '');
     } catch (e) {
@@ -288,13 +369,46 @@ class OnlineController extends Notifier<OnlineState> {
           if (id != _playId) return;
           await ref.read(playerProvider.notifier).append(track);
           return;
-        } catch (_) {
-          // That one can't be played: try the one after it.
-        }
+        } on FriendlyError catch (e) {
+          // No internet: keep it for later. Anything else: try the one after it.
+          if (e.code == 'OFFLINE' || e.code == 'TIMEOUT') {
+            _upNext.addFirst(next);
+            _retryWhenOnline(id);
+            return;
+          }
+        } catch (_) {}
       }
     } finally {
       _queueing = false;
     }
+  }
+
+  Timer? _netRetry;
+
+  /// Gets the next song ready once the internet is back (for up to ten minutes), and
+  /// starts it if the queue ran out meanwhile.
+  void _retryWhenOnline(int id) {
+    final player = ref.read(playerProvider.notifier)..waitForInternet(true);
+    final until = DateTime.now().add(const Duration(minutes: 10));
+    _netRetry?.cancel();
+    _netRetry = Timer.periodic(const Duration(seconds: 4), (t) async {
+      if (id != _playId || DateTime.now().isAfter(until)) return t.cancel();
+      try {
+        if ((await InternetAddress.lookup('music.youtube.com').timeout(const Duration(seconds: 3))).isEmpty) return;
+      } catch (_) {
+        return; // still offline
+      }
+      t.cancel();
+      final ended = player.player.state.completed;
+      final before = ref.read(playerProvider).queue.length;
+      await _queueNext(id);
+      if (id != _playId || _netRetry?.isActive == true) return; // failed again: a new wait started
+      if (ended && ref.read(playerProvider).queue.length > before) {
+        await player.jump(before);
+      } else {
+        player.waitForInternet(false);
+      }
+    });
   }
 
   bool _refreshing = false;

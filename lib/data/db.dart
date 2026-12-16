@@ -128,6 +128,17 @@ class LumoraDb extends _$LumoraDb {
             ..orderBy([(t) => OrderingTerm(expression: t.discNo), (t) => OrderingTerm(expression: t.trackNo)]))
           .get();
 
+  /// The songs the user likes most: most played, then favourites, then most recently played.
+  Future<List<Track>> topTracks(int n) =>
+      (select(tracks)
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.playCount),
+              (t) => OrderingTerm.desc(t.favorite),
+              (t) => OrderingTerm(expression: t.lastPlayed, mode: OrderingMode.desc, nulls: NullsOrder.last),
+            ])
+            ..limit(n))
+          .get();
+
   Future<List<Track>> search(String q) {
     // Escape LIKE wildcards so "50%" or "a_b" match literally.
     final esc = q.replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_');

@@ -161,13 +161,28 @@ class _TopBar extends ConsumerWidget {
           icon: Icon(Icons.bedtime_outlined, color: ref.watch(sleepProvider).on ? theme.accent : theme.text, size: 22),
           onPressed: () => showSleepTimer(context),
         ),
-        const SizedBox(width: 48), // balances the three buttons on the right, so the title stays centred
-        const Spacer(),
-        Text(
-          'NOW PLAYING',
-          style: TextStyle(color: theme.textDim, fontSize: 11, letterSpacing: 2.4, fontWeight: FontWeight.w600),
+        // The title takes what room is left, so the bar fits any width: it shrinks a little
+        // on a narrow phone, and is left out when there is no room for it at all.
+        Expanded(
+          child: LayoutBuilder(
+            builder: (_, c) => c.maxWidth < 54 + 70
+                ? const SizedBox.shrink()
+                : Padding(
+                    // The buttons on the right take 54 more than those on the left: this keeps the title centred.
+                    padding: const EdgeInsets.only(left: 54),
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'NOW PLAYING',
+                          maxLines: 1,
+                          style: TextStyle(color: theme.textDim, fontSize: 11, letterSpacing: 2.4, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
         ),
-        const Spacer(),
         IconButton(
           tooltip: 'Sound: speed, equalizer, fades',
           icon: Icon(
