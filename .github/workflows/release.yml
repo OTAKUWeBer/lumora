@@ -51,6 +51,21 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+      - name: Install the Android NDK
+        # Gradle fetches the NDK in the middle of the build and gives up on a broken download,
+        # which once failed a release. Fetch the one this Flutter wants here, with retries.
+        run: |
+          root="${FLUTTER_ROOT:-$(dirname "$(dirname "$(which flutter)")")}"
+          ndk=$(grep -o 'ndkVersion: String = "[0-9.]*"' "$root/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt" | grep -o '[0-9][0-9.]*' || true)
+          if [ -z "$ndk" ]; then echo "::warning::Could not tell which NDK Flutter wants; Gradle will fetch it."; exit 0; fi
+          for i in 1 2 3; do
+            if yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null && [ -f "$ANDROID_HOME/ndk/$ndk/source.properties" ]; then
+              echo "NDK $ndk ready"; exit 0
+            fi
+            echo "::warning::The NDK $ndk download failed (try $i of 3)."
+            rm -rf "$ANDROID_HOME/ndk/$ndk"; sleep 15
+          done
+          exit 1
       - name: Set up the signing key
         # Only this step sees the secrets; the actions before it never do.
         env:
