@@ -61,11 +61,11 @@ class MainActivity : AudioServiceActivity() {
     }
 
     /**
-     * Every song Android has indexed, on the phone and on any SD card. Android marks
-     * ringtones, alarms and notification sounds as not music; clips shorter than [minMs]
-     * are left out too.
+     * Every song Android has indexed, on the phone and on any SD card ("songs"). Android
+     * marks ringtones, alarms and notification sounds as not music; clips shorter than
+     * [minMs] are left out too, and listed apart ("short") so a folder walk skips them as well.
      */
-    private fun songs(minMs: Long): List<String> {
+    private fun songs(minMs: Long): Map<String, List<String>> {
         val volumes = if (Build.VERSION.SDK_INT >= 29) {
             MediaStore.getExternalVolumeNames(this).map { MediaStore.Audio.Media.getContentUri(it) }
         } else {
@@ -74,6 +74,7 @@ class MainActivity : AudioServiceActivity() {
         @Suppress("DEPRECATION") // still the file's path, and the only way to read it by path
         val cols = arrayOf(MediaStore.Audio.Media.DATA, MediaStore.Audio.Media.DURATION)
         val out = LinkedHashSet<String>()
+        val short = ArrayList<String>()
         for (uri in volumes) {
             contentResolver.query(uri, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null)?.use { c ->
                 val path = c.getColumnIndexOrThrow(cols[0])
@@ -81,12 +82,12 @@ class MainActivity : AudioServiceActivity() {
                 while (c.moveToNext()) {
                     val file = c.getString(path) ?: continue
                     val ms = c.getLong(length)
-                    if (ms in 1 until minMs) continue // 0 means not known yet: keep it
+                    if (ms in 1 until minMs) { short.add(file); continue } // 0 means not known yet: keep it
                     out.add(file)
                 }
             }
         }
-        return out.toList()
+        return mapOf("songs" to out.toList(), "short" to short)
     }
 
     /**

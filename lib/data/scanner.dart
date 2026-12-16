@@ -106,20 +106,28 @@ class LibraryScanner {
     for (final folder in folders) {
       final dir = Directory(folder);
       if (!dir.existsSync()) continue;
+      final songs = await _walk(dir);
+      if (songs == null) continue; // there, but can't be read right now (permission, network drive)
       reachable.add(folder);
-      found.addAll(await _walk(dir));
+      found.addAll(songs);
     }
     // On a phone, every song Android knows of, wherever it is. The folders above still
     // count, for anything Android hasn't indexed yet (a download a moment ago, say).
-    final everywhere = Platform.isAndroid ? await _phoneSongs(rules.shortClips ? 30000 : 0) : null;
+    final phone = Platform.isAndroid ? await _phoneSongs(rules.shortClips ? 30000 : 0) : null;
+    final everywhere = phone?.songs;
     if (everywhere != null) found.addAll(everywhere);
+    // Android lists no songs at all while it rebuilds its index: then only a song whose
+    // file is really gone counts as deleted, so favourites and play counts survive it.
+    final indexEmpty = everywhere != null && everywhere.isEmpty && known.isNotEmpty;
 
     bool under(String path, String root) => p.isWithin(root, path) || p.equals(root, path);
-    found.removeWhere((k, _) => hidden.any((h) => under(k, h)) || rules.leavesOut(k));
+    found.removeWhere((k, _) => hidden.any((h) => under(k, h)) || rules.leavesOut(k) || (phone?.short.contains(k) ?? false));
     final removed = [
       for (final k in known.keys)
         if (!found.containsKey(k) &&
-            (everywhere != null
+            (indexEmpty
+                ? !File(k).existsSync()
+                : everywhere != null
                 // not on the phone any more, or hidden; kept while its SD card is out
                 ? Directory(_storageRoot(k)).existsSync()
                 // gone from a folder we could read, or no longer inside any library folder
@@ -173,8 +181,9 @@ class LibraryScanner {
 
   /// Every audio file under [dir] with its modified time. Skips folders marked with
   /// `.nomedia` (Android's "not music": voice notes, ringtones, app caches) and hidden
-  /// folders. A file or folder that vanishes or can't be read is skipped, never fatal.
-  static Future<Map<String, int>> _walk(Directory dir) async {
+  /// files and folders. A file or folder that vanishes or can't be read is skipped, never fatal.
+  /// Null when [dir] itself can't be read: its songs are kept, not taken as deleted.
+  static Future<Map<String, int>?> _walk(Directory dir) async {
     final out = <String, int>{};
     final pending = [dir];
     while (pending.isNotEmpty) {
@@ -185,16 +194,20 @@ class LibraryScanner {
           entries.add(e);
         }
       } catch (_) {
+        if (identical(d, dir)) return null;
         continue;
       }
       if (entries.any((e) => e is File && p.basename(e.path).toLowerCase() == '.nomedia')) continue;
       for (final e in entries) {
         final name = p.basename(e.path);
+        // Hidden: macOS "._song.mp3" leftovers, a download still being written.
+        if (name.startsWith('.')) continue;
         if (e is Directory) {
-          if (!name.startsWith('.')) pending.add(e);
+          pending.add(e);
         } else if (e is File && audioExtensions.contains(p.extension(name).toLowerCase())) {
           try {
-            out[e.path] = e.statSync().modified.millisecondsSinceEpoch;
+            final s = e.statSync();
+            if (s.size > 0) out[e.path] = s.modified.millisecondsSinceEpoch; // empty: a failed copy, not a song
           } catch (_) {}
         }
       }
@@ -204,28 +217,32 @@ class LibraryScanner {
 
   static const _channel = MethodChannel('lumora/decode');
 
-  /// Android's own list of songs on the phone and SD cards, with each file's modified time.
+  /// Android's own list of songs on the phone and SD cards, with each file's modified time,
+  /// and the clips it left out for being shorter than [minMs].
   /// Null when it can't be read, so the library is left as it is rather than emptied.
-  static Future<Map<String, int>?> _phoneSongs(int minMs) async {
+  static Future<({Map<String, int> songs, Set<String> short})?> _phoneSongs(int minMs) async {
     List<String> paths;
+    Set<String> short;
     try {
-      final r = await _channel.invokeListMethod<String>('songs', {'minMs': minMs});
+      final r = await _channel.invokeMapMethod<String, Object?>('songs', {'minMs': minMs});
       if (r == null) return null;
-      paths = r;
+      paths = [...(r['songs'] as List? ?? const []).whereType<String>()];
+      short = {...(r['short'] as List? ?? const []).whereType<String>()};
     } catch (_) {
       return null;
     }
-    return Isolate.run(() {
+    final songs = await Isolate.run(() {
       final out = <String, int>{};
       for (final path in paths) {
         if (!audioExtensions.contains(p.extension(path).toLowerCase())) continue;
         try {
           final s = File(path).statSync();
-          if (s.type == FileSystemEntityType.file) out[path] = s.modified.millisecondsSinceEpoch;
+          if (s.type == FileSystemEntityType.file && s.size > 0) out[path] = s.modified.millisecondsSinceEpoch;
         } catch (_) {}
       }
       return out;
     });
+    return (songs: songs, short: short);
   }
 
   /// The storage a phone path lives on: /storage/emulated/0, or an SD card's /storage/XXXX-XXXX.

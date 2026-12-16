@@ -21,27 +21,56 @@ extension on ToolName {
 
 const _unsupported = 'yt-dlp and ffmpeg run on Windows, macOS and Linux, so this is not available on this device.';
 
+/// Stops a long job from outside: [stop] ends the program running for it at once, and the
+/// job calls [check] between its steps.
+class Cancel {
+  bool _stopped = false;
+  void Function()? _end;
+
+  bool get stopped => _stopped;
+
+  void stop() {
+    if (_stopped) return;
+    _stopped = true;
+    _end?.call();
+  }
+
+  /// Throws when stopped.
+  void check() {
+    if (_stopped) throw const FriendlyError('Cancelled.', code: 'CANCELLED');
+  }
+}
+
 /// Runs a program without a shell, so nothing in the arguments is interpreted. Fails with its last line.
-Future<String> run(String program, List<String> args, Duration timeout, {void Function(IOSink stdin)? feed}) async {
+Future<String> run(String program, List<String> args, Duration timeout, {void Function(IOSink stdin)? feed, Cancel? cancel}) async {
+  cancel?.check();
   final process = await Process.start(program, args, runInShell: false);
   final out = StringBuffer();
   final err = StringBuffer();
   final outDone = process.stdout.transform(const Utf8Decoder(allowMalformed: true)).listen(out.write).asFuture<void>();
   final errDone = process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(err.write).asFuture<void>();
   if (feed != null) feed(process.stdin);
-  var timedOut = false;
-  final timer = Timer(timeout, () {
-    timedOut = true;
+  void end() {
     // The program may have started others underneath it: on Windows the whole tree has to be ended.
     if (Platform.isWindows) {
-      Process.run('taskkill', ['/pid', '${process.pid}', '/T', '/F']);
+      Process.run(p.join(Platform.environment['SystemRoot'] ?? r'C:\Windows', 'System32', 'taskkill.exe'), ['/pid', '${process.pid}', '/T', '/F']);
     } else {
       process.kill();
     }
+  }
+
+  var timedOut = false;
+  final timer = Timer(timeout, () {
+    timedOut = true;
+    end();
   });
+  cancel?._end = end;
+  if (cancel?.stopped ?? false) end(); // stopped while it was starting
   final code = await process.exitCode;
+  cancel?._end = null;
   timer.cancel();
   await Future.wait([outDone, errDone]).catchError((_) => <void>[]);
+  cancel?.check();
   if (timedOut) {
     throw const FriendlyError('That took too long and was stopped. Check the connection and try again.', code: 'TIMEOUT');
   }
@@ -62,8 +91,20 @@ String _exe(String name) => Platform.isWindows ? '$name.exe' : name;
 /// Where the app keeps its own copy of a tool.
 Future<String> ownCopy(ToolName name) async => p.join(await _toolsDir(), _exe(name.command));
 
-/// Where a tool can be run from: its name on the PATH, or the app's own copy.
+/// Where a tool can be run from, as a full path: on the PATH, or the app's own copy.
 final _found = <ToolName, String>{};
+
+/// A program on the PATH, as a full path. Run by bare name, Windows would look in the
+/// current folder first, where anything could be waiting (a Downloads folder, say).
+String? _onPath(String command) {
+  for (final dir in (Platform.environment['PATH'] ?? '').split(Platform.isWindows ? ';' : ':')) {
+    final d = dir.trim().replaceAll('"', '');
+    if (d.isEmpty || !p.isAbsolute(d)) continue;
+    final f = p.join(d, _exe(command));
+    if (File(f).existsSync()) return f;
+  }
+  return null;
+}
 
 Future<String?> toolPath(ToolName name) async {
   if (Platform.isAndroid) return name == ToolName.ytDlp && await _phoneOn() ? 'built in' : null;
@@ -76,11 +117,14 @@ Future<String?> toolPath(ToolName name) async {
 }
 
 Future<String?> _lookUp(ToolName name) async {
-  try {
-    await Process.run(name.command, [name == ToolName.ffmpeg ? '-version' : '--version']).timeout(const Duration(seconds: 15));
-    return name.command;
-  } catch (_) {
-    // Not on the PATH.
+  final onPath = _onPath(name.command);
+  if (onPath != null) {
+    try {
+      final r = await Process.run(onPath, [name == ToolName.ffmpeg ? '-version' : '--version']).timeout(const Duration(seconds: 15));
+      if (r.exitCode == 0) return onPath;
+    } catch (_) {
+      // There, but won't run: use the app's own copy.
+    }
   }
   final own = await ownCopy(name);
   if (await exists(own)) return own;
@@ -88,8 +132,8 @@ Future<String?> _lookUp(ToolName name) async {
 }
 
 /// Runs yt-dlp or ffmpeg from wherever it is found.
-Future<String> tool(ToolName name, List<String> args, Duration timeout, {void Function(IOSink stdin)? feed}) async {
-  if (Platform.isAndroid && name == ToolName.ytDlp) return _phoneRun(args, timeout);
+Future<String> tool(ToolName name, List<String> args, Duration timeout, {void Function(IOSink stdin)? feed, Cancel? cancel}) async {
+  if (Platform.isAndroid && name == ToolName.ytDlp) return _phoneRun(args, timeout, cancel);
   if (!isDesktop) throw const FriendlyError(_unsupported, code: 'UNSUPPORTED');
   final program = await toolPath(name);
   if (program == null) {
@@ -97,16 +141,16 @@ Future<String> tool(ToolName name, List<String> args, Duration timeout, {void Fu
   }
   var full = args;
   if (name == ToolName.ytDlp) {
-    // yt-dlp looks for ffmpeg on the PATH; the app's own copy is not there, so point at it.
+    // Point yt-dlp at the very ffmpeg found here, not whatever its own search turns up.
     final ffmpeg = await toolPath(ToolName.ffmpeg);
-    if (ffmpeg != null && ffmpeg != 'ffmpeg') {
+    if (ffmpeg != null) {
       full = ['--ffmpeg-location', p.dirname(ffmpeg), ...full];
     }
     // Config files in the user's folders could add options (an --exec, say): use only what is passed here.
     full = ['--ignore-config', ...full];
   }
   try {
-    return await run(program, full, timeout, feed: feed);
+    return await run(program, full, timeout, feed: feed, cancel: cancel);
   } on ProcessException catch (error) {
     if (_isMissing(error)) {
       throw FriendlyError('${name.command} was not found.', code: 'MISSING');
@@ -303,8 +347,10 @@ Future<void> _phoneSetUp(void Function(String) report, {bool update = false}) as
   }
 }
 
-Future<String> _phoneRun(List<String> args, Duration timeout) async {
+Future<String> _phoneRun(List<String> args, Duration timeout, [Cancel? cancel]) async {
+  cancel?.check();
   final id = 'run${++_phoneRuns}';
+  cancel?._end = () => _phone.invokeMethod('kill', {'id': id}).catchError((_) => null);
   try {
     // Python starts slowly on a phone: allow twice the desktop time.
     final out = await _phone
@@ -313,12 +359,16 @@ Future<String> _phoneRun(List<String> args, Duration timeout) async {
           'id': id,
         })
         .timeout(timeout * 2);
+    cancel?.check();
     return out ?? '';
   } on TimeoutException {
     await _phone.invokeMethod('kill', {'id': id}).catchError((_) => null);
     rethrow;
   } on PlatformException catch (e) {
+    cancel?.check(); // ended on purpose, not a failure
     throw _toolError(_phoneError(e, 'yt-dlp could not do that.'));
+  } finally {
+    cancel?._end = null;
   }
 }
 
@@ -327,9 +377,39 @@ final _offline = RegExp(
   caseSensitive: false,
 );
 
-/// yt-dlp's error, marked 'OFFLINE' when it could not reach the internet.
-FriendlyError _toolError(String text) =>
-    _offline.hasMatch(text) ? const FriendlyError('Could not reach the service. Check the connection.', code: 'OFFLINE') : FriendlyError(text);
+FriendlyError _toolError(String text) => friendlyToolError(text);
+
+/// YouTube turning a request away, in words a person can act on.
+final _refusals = [
+  (
+    RegExp(r'not a bot|Too Many Requests|HTTP Error 429', caseSensitive: false),
+    'YouTube is turning away requests from this network for now. Wait a while, then try again.',
+  ),
+  (
+    RegExp(r'confirm your age|age.restricted|inappropriate for some users', caseSensitive: false),
+    'YouTube only plays this one for signed-in adults. Try another result.',
+  ),
+  (
+    RegExp(r'available in your country|geo.?restrict|blocked it in your country', caseSensitive: false),
+    'This song is not available in your country. Try another result.',
+  ),
+  (
+    RegExp(r'Private video|Video unavailable|has been removed|no longer available|account .* terminated', caseSensitive: false),
+    'This song is not on YouTube any more. Try another result.',
+  ),
+];
+
+/// yt-dlp's last error line as a message: YouTube's usual refusals in plain words, marked
+/// 'OFFLINE' when the internet could not be reached, anything else in yt-dlp's own words
+/// without its `ERROR: [youtube] <id>:` prefix.
+FriendlyError friendlyToolError(String text) {
+  for (final (pattern, message) in _refusals) {
+    if (pattern.hasMatch(text)) return FriendlyError(message, code: 'REFUSED');
+  }
+  if (_offline.hasMatch(text)) return const FriendlyError('Could not reach the service. Check the connection.', code: 'OFFLINE');
+  final plain = text.replaceFirst(RegExp(r'^ERROR:\s*(\[[^\]]+\]\s*)?'), '').replaceFirst(RegExp(r'^[\w-]{11}:\s*'), '');
+  return FriendlyError(plain.isEmpty ? text : plain);
+}
 
 /// The last "ERROR:" line yt-dlp printed, or a plain fallback.
 String _phoneError(PlatformException e, String fallback) {

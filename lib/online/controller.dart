@@ -253,7 +253,10 @@ class OnlineController extends Notifier<OnlineState> {
       state = state.copyWith(loadingPicks: true);
       String? seed;
       var title = 'Popular today';
-      final top = await ref.read(dbProvider).topTracks(7);
+      // Only songs downloaded from Online seed the picks: YouTube Music knows those already,
+      // and nothing else about the library leaves the device.
+      final dir = downloadDir;
+      final top = (await ref.read(dbProvider).topTracks(200)).where((t) => p.isWithin(dir, t.path)).take(7);
       final known = top.where((t) => t.artist.trim().isNotEmpty && t.artist != 'Unknown artist').toList();
       if (known.isNotEmpty) {
         final t = known[now.difference(DateTime(2024)).inDays % known.length];
@@ -470,6 +473,33 @@ class OnlineController extends Notifier<OnlineState> {
 
   void _set(String url, Job job) => state = state.copyWith(jobs: {...state.jobs, url: job});
 
+  /// The download running now, and how to stop it.
+  OnlineTrack? _downloading;
+  Cancel? _stopDownload;
+
+  /// Stops a download: takes it out of the queue, or ends it while it runs. A song only
+  /// moves into the library once it is complete, so a stopped one leaves nothing behind.
+  void cancel(OnlineTrack t) {
+    _queue.removeWhere((q) => q.url == t.url);
+    if (_downloading?.url == t.url) _stopDownload?.stop();
+    _forget(t.url);
+  }
+
+  /// Stops every download, queued or running.
+  void cancelAll() {
+    final urls = [for (final q in _queue) q.url, ?_downloading?.url];
+    _queue.clear();
+    _stopDownload?.stop();
+    for (final url in urls) {
+      _forget(url);
+    }
+  }
+
+  void _forget(String url) {
+    if (!state.jobs.containsKey(url)) return;
+    state = state.copyWith(jobs: {...state.jobs}..remove(url));
+  }
+
   /// Queues a download. One runs at a time, so the service is not hammered.
   void download(OnlineTrack t) {
     final job = state.jobs[t.url];
@@ -491,17 +521,25 @@ class OnlineController extends Notifier<OnlineState> {
     try {
       while (_queue.isNotEmpty) {
         final t = _queue.removeFirst();
+        final stop = _stopDownload = Cancel();
+        _downloading = t;
         _set(t.url, const Job(JobState.working, stage: 'Starting'));
         try {
           await _ensureTools();
+          stop.check();
           final dir = downloadDir;
-          void stage(String s) => _set(t.url, Job(JobState.working, stage: s));
+          void stage(String s) {
+            if (!stop.stopped) _set(t.url, Job(JobState.working, stage: s));
+          }
+
           final path = Platform.isAndroid
-              ? await downloadOnPhone(t, [dir, p.join(await dataDir(), 'Downloads')], withLyrics: withLyrics, stage: stage)
-              : await downloadOnline(t, dir, withLyrics: withLyrics, stage: stage);
+              ? await downloadOnPhone(t, [dir, p.join(await dataDir(), 'Downloads')], withLyrics: withLyrics, stage: stage, cancel: stop)
+              : await downloadOnline(t, dir, withLyrics: withLyrics, stage: stage, cancel: stop);
           await _addToLibrary(p.dirname(path));
+          // Also when a cancel came too late to stop it: it is in the library, so say so.
           _set(t.url, Job(JobState.done, path: path));
         } catch (e) {
+          if (stop.stopped) continue; // cancelled: the row is back to its download button
           final missing = e is FriendlyError && e.code == 'MISSING';
           _set(t.url, Job(JobState.failed, error: errorText(e)));
           if (missing) {
@@ -512,6 +550,9 @@ class OnlineController extends Notifier<OnlineState> {
             _queue.clear();
             await checkTools_();
           }
+        } finally {
+          _downloading = null;
+          _stopDownload = null;
         }
       }
     } finally {
@@ -519,19 +560,27 @@ class OnlineController extends Notifier<OnlineState> {
     }
   }
 
-  /// Makes sure the download folder is one of the library's folders, then rescans, so
-  /// the new song (with its cover and lyrics) shows up like any other.
+  /// Makes sure the download folder is one of the library's folders, then starts a rescan,
+  /// so the new song (with its cover and lyrics) shows up like any other. The next download
+  /// doesn't wait for it: rescans asked for meanwhile run as one.
   Future<void> _addToLibrary(String dir) async {
     final db = ref.read(dbProvider);
     final folders = (await db.select(db.folders).get()).map((f) => f.path);
     if (!folders.any((f) => p.equals(f, dir) || p.isWithin(f, dir))) {
       await db.into(db.folders).insert(FoldersCompanion.insert(path: dir), mode: InsertMode.insertOrIgnore);
     }
-    await ref.read(scanProvider.notifier).rescan();
+    unawaited(ref.read(scanProvider.notifier).rescan());
   }
 
-  /// The library row for a finished download.
+  /// The library row for a finished download, once the library has picked it up.
   Future<Track?> trackFor(String path) async {
+    final row = await _row(path);
+    if (row != null) return row;
+    await ref.read(scanProvider.notifier).rescan();
+    return _row(path);
+  }
+
+  Future<Track?> _row(String path) async {
     final db = ref.read(dbProvider);
     final rows = await (db.select(db.tracks)..where((t) => t.path.equals(path))).get();
     if (rows.isNotEmpty) return rows.first;

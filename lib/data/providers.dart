@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../core/paths.dart';
 
 import '../theme/theme_controller.dart';
@@ -88,12 +91,16 @@ class ScanController extends Notifier<ScanProgress?> {
       } while (_again);
     } finally {
       _running = null;
-      _lastScan = DateTime.now();
     }
   }
 
   Future<void> _scanOnce() async {
     try {
+      // Without music access (refused, or reset by Android for an app unused for months)
+      // the phone reports no songs at all. Taken as "every song deleted", that would drop
+      // favourites and play counts: leave the library as it is until access is back.
+      if (Platform.isAndroid && !await Permission.audio.isGranted && !await Permission.storage.isGranted) return;
+      _lastScan = DateTime.now();
       final prefs = ref.read(prefsProvider);
       final full = (prefs.getInt('scanner_version') ?? 0) < _scannerVersion;
       final scanner = LibraryScanner(

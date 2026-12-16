@@ -7,7 +7,7 @@
 ; Override the version from the command line: ISCC /DAppVersion=1.2.0 installer\lumora.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.1.2"
+  #define AppVersion "2.1.3"
 #endif
 #define AppName "Lumora"
 #define AppExe "lumora.exe"
@@ -66,7 +66,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
-[UninstallDelete]
-; Files the app may leave in its install folder. The library database and settings
-; live in %APPDATA% and are kept, so a reinstall remembers everything.
-Type: filesandordirs; Name: "{app}"
+; Uninstalling removes only what was installed. Lumora writes nothing into its install
+; folder (the library database, settings and download tools live in %APPDATA% and are kept,
+; so a reinstall remembers everything), and the folder may be one the user picked that
+; holds other files: never delete it wholesale.

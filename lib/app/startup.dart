@@ -59,9 +59,11 @@ final musicAccessProvider = FutureProvider<bool>((ref) async {
 
 /// Asks again, or opens the app's system settings if the user said "don't ask again".
 Future<void> requestMusicAccess(WidgetRef ref) async {
-  var s = await Permission.audio.request();
+  final audio = await Permission.audio.request();
+  var s = audio;
   if (!s.isGranted) s = await Permission.storage.request();
-  if (s.isPermanentlyDenied) await openAppSettings();
+  // After two refusals Android stops asking: only its settings page can give access now.
+  if (!s.isGranted && (audio.isPermanentlyDenied || s.isPermanentlyDenied)) await openAppSettings();
   ref.invalidate(musicAccessProvider);
   if (s.isGranted) await ref.read(scanProvider.notifier).rescan();
 }

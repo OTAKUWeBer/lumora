@@ -564,147 +564,173 @@ String playlistDir(String dir, String name) {
   return p.join(dir, safe.isEmpty ? 'playlist' : safe);
 }
 
+const _maxCover = 12 * 1024 * 1024;
+
+/// Whether [b] starts like a JPEG, PNG or WebP picture.
+bool _isPicture(List<int> b) =>
+    (b.length > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) ||
+    (b.length > 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) ||
+    (b.length > 12 && String.fromCharCodes(b.sublist(0, 4)) == 'RIFF' && String.fromCharCodes(b.sublist(8, 12)) == 'WEBP');
+
 Future<String?> _saveCover(String url, String folder) async {
   if (url.isEmpty) return null;
   final parsed = Uri.tryParse(url);
   if (parsed == null || parsed.scheme != 'https' || !_coverHosts.hasMatch(parsed.host)) {
     return null;
   }
+  final client = http.Client();
   try {
-    final response = await http.get(parsed, headers: {'User-Agent': _desktopUa}).timeout(const Duration(seconds: 20));
-    final bytes = response.bodyBytes;
-    if (response.statusCode != 200 || bytes.isEmpty || bytes.length > 12 * 1024 * 1024) {
-      return null;
+    final response = await client.send(http.Request('GET', parsed)..headers['User-Agent'] = _desktopUa).timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200 || (response.contentLength ?? 0) > _maxCover) return null;
+    // Counted as it arrives, so an oversized reply is dropped early rather than held whole.
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream.timeout(const Duration(seconds: 20))) {
+      bytes.add(chunk);
+      if (bytes.length > _maxCover) return null;
     }
+    final data = bytes.takeBytes();
+    // Only a real picture: the file goes to ffmpeg, which would read whatever it is given.
+    if (!_isPicture(data)) return null;
     final file = p.join(folder, 'cover.jpg');
-    await File(file).writeAsBytes(bytes);
+    await File(file).writeAsBytes(data);
     return file;
   } catch (_) {
     return null;
+  } finally {
+    client.close();
+  }
+}
+
+/// Copies [from] to [target] under a hidden name, then renames it: a crash or a full disk
+/// never leaves a half-written song under the name a finished one would have.
+Future<void> _place(File from, String target) async {
+  final part = File(p.join(p.dirname(target), '.${p.basename(target)}'));
+  try {
+    await from.copy(part.path);
+    await part.rename(target);
+  } catch (_) {
+    await part.delete().catchError((_) => part);
+    rethrow;
   }
 }
 
 /// Fetches the track into the download folder (or a playlist's folder inside it) as a tagged MP3
 /// with cover, plus `lyrics/<name>.lrc` when lyrics exist and are wanted. Resolves to the file.
-Future<String> downloadOnline(OnlineTrack track, String root, {bool withLyrics = true, String folder = '', void Function(String stage)? stage}) =>
-    _guard(() async {
-      Directory? temp;
-      try {
-        final dir = folder.isNotEmpty ? playlistDir(root, folder) : root;
-        await Directory(dir).create(recursive: true);
-        final named = _cut(_fileSafe('${track.artist.isNotEmpty ? '${track.artist.split(', ').first} - ' : ''}${track.title}'), 150);
-        final name = named.isNotEmpty ? named : (track.videoId.isNotEmpty ? track.videoId : 'track');
-        final target = p.join(dir, '$name.mp3');
-        // Already fetched on an earlier run: play that.
-        if (await exists(target)) return target;
-        // Fetched before outside this playlist: copy it in, with its lyrics, instead of fetching again.
-        final earlier = p.join(root, '$name.mp3');
-        if (dir != root && await exists(earlier)) {
-          await File(earlier).copy(target);
-          final words = p.join(root, 'lyrics', '$name.lrc');
-          if (await exists(words)) {
-            await Directory(p.join(dir, 'lyrics')).create(recursive: true);
-            await File(words).copy(p.join(dir, 'lyrics', '$name.lrc'));
-          }
-          return target;
-        }
+Future<String> downloadOnline(
+  OnlineTrack track,
+  String root, {
+  bool withLyrics = true,
+  String folder = '',
+  void Function(String stage)? stage,
+  Cancel? cancel,
+}) => _guard(() async {
+  Directory? temp;
+  try {
+    final dir = folder.isNotEmpty ? playlistDir(root, folder) : root;
+    await Directory(dir).create(recursive: true);
+    final named = _cut(_fileSafe('${track.artist.isNotEmpty ? '${track.artist.split(', ').first} - ' : ''}${track.title}'), 150);
+    final name = named.isNotEmpty ? named : (track.videoId.isNotEmpty ? track.videoId : 'track');
+    final target = p.join(dir, '$name.mp3');
+    // Already fetched on an earlier run: play that.
+    if (await exists(target)) return target;
+    // Fetched before outside this playlist: copy it in, with its lyrics, instead of fetching again.
+    final earlier = p.join(root, '$name.mp3');
+    if (dir != root && await exists(earlier)) {
+      await File(earlier).copy(target);
+      final words = p.join(root, 'lyrics', '$name.lrc');
+      if (await exists(words)) {
+        await Directory(p.join(dir, 'lyrics')).create(recursive: true);
+        await File(words).copy(p.join(dir, 'lyrics', '$name.lrc'));
+      }
+      return target;
+    }
 
-        var videoId = track.videoId;
-        var cover = track.cover;
-        if (videoId.isEmpty) {
-          stage?.call('Finding the song');
-          final match = await _matchOnYouTube(track);
-          videoId = match.videoId;
-          if (cover.isEmpty) cover = match.cover;
-        }
+    var videoId = track.videoId;
+    var cover = track.cover;
+    if (videoId.isEmpty) {
+      stage?.call('Finding the song');
+      final match = await _matchOnYouTube(track);
+      videoId = match.videoId;
+      if (cover.isEmpty) cover = match.cover;
+    }
+    if (!_videoIdPattern.hasMatch(videoId)) throw const FriendlyError('This song cannot be downloaded right now. Try another result.');
 
-        temp = await Directory(await tempDir()).createTemp('lumora-');
-        stage?.call('Downloading');
-        await tool(ToolName.ytDlp, [
-          '--no-playlist',
-          '--no-warnings',
-          '-f',
-          'bestaudio/best',
-          '-x',
-          '--audio-format',
-          'mp3',
-          '--audio-quality',
-          '0',
-          // Without a cover of our own, keep the video's thumbnail.
-          if (cover.isEmpty) ...['--embed-thumbnail', '--convert-thumbnails', 'jpg'],
-          '-o', p.join(temp.path, 'audio.%(ext)s'),
-          'https://music.youtube.com/watch?v=$videoId',
-        ], const Duration(minutes: 10));
-        stage?.call('Adding cover and tags');
-        final audio = p.join(temp.path, 'audio.mp3');
-        final tagged = p.join(temp.path, 'tagged.mp3');
-        final picture = await _saveCover(cover, temp.path);
-        final tags = ['-metadata', 'title=${track.title}', '-metadata', 'artist=${track.artist}', '-metadata', 'album=${track.album}'];
-        final withCover = picture != null
-            ? [
-                '-i',
-                picture,
-                '-map',
-                '0:a',
-                '-map',
-                '1:v',
-                '-metadata:s:v',
-                'title=Album cover',
-                '-metadata:s:v',
-                'comment=Cover (front)',
-                '-disposition:v',
-                'attached_pic',
-              ]
-            : ['-map', '0'];
-        try {
-          await tool(ToolName.ffmpeg, [
-            '-y',
-            '-loglevel',
-            'error',
+    temp = await Directory(await tempDir()).createTemp('lumora-');
+    stage?.call('Downloading');
+    await tool(
+      ToolName.ytDlp,
+      [
+        '--no-playlist',
+        '--no-warnings',
+        '-f',
+        'bestaudio/best',
+        '-x',
+        '--audio-format',
+        'mp3',
+        '--audio-quality',
+        '0',
+        // Without a cover of our own, keep the video's thumbnail.
+        if (cover.isEmpty) ...['--embed-thumbnail', '--convert-thumbnails', 'jpg'],
+        '-o', p.join(temp.path, 'audio.%(ext)s'),
+        'https://music.youtube.com/watch?v=$videoId',
+      ],
+      const Duration(minutes: 10),
+      cancel: cancel,
+    );
+    stage?.call('Adding cover and tags');
+    final audio = p.join(temp.path, 'audio.mp3');
+    final tagged = p.join(temp.path, 'tagged.mp3');
+    final picture = await _saveCover(cover, temp.path);
+    final tags = ['-metadata', 'title=${track.title}', '-metadata', 'artist=${track.artist}', '-metadata', 'album=${track.album}'];
+    final withCover = picture != null
+        ? [
             '-i',
-            audio,
-            ...withCover,
-            '-c',
-            'copy',
-            '-id3v2_version',
-            '3',
-            ...tags,
-            tagged,
-          ], const Duration(minutes: 2));
-        } on FriendlyError catch (error) {
-          if (error.code == 'MISSING') rethrow;
-          // An odd cover image should not cost the track: write the tags alone.
-          await tool(ToolName.ffmpeg, [
-            '-y',
-            '-loglevel',
-            'error',
-            '-i',
-            audio,
+            picture,
             '-map',
             '0:a',
-            '-c',
-            'copy',
-            '-id3v2_version',
-            '3',
-            ...tags,
-            tagged,
-          ], const Duration(minutes: 2));
-        }
-        await File(tagged).copy(target);
-        stage?.call('Getting lyrics');
+            '-map',
+            '1:v',
+            '-metadata:s:v',
+            'title=Album cover',
+            '-metadata:s:v',
+            'comment=Cover (front)',
+            '-disposition:v',
+            'attached_pic',
+          ]
+        : ['-map', '0'];
+    try {
+      await tool(
+        ToolName.ffmpeg,
+        ['-y', '-loglevel', 'error', '-i', audio, ...withCover, '-c', 'copy', '-id3v2_version', '3', ...tags, tagged],
+        const Duration(minutes: 2),
+        cancel: cancel,
+      );
+    } on FriendlyError catch (error) {
+      if (error.code == 'MISSING' || error.code == 'CANCELLED') rethrow;
+      // An odd cover image should not cost the track: write the tags alone.
+      await tool(
+        ToolName.ffmpeg,
+        ['-y', '-loglevel', 'error', '-i', audio, '-map', '0:a', '-c', 'copy', '-id3v2_version', '3', ...tags, tagged],
+        const Duration(minutes: 2),
+        cancel: cancel,
+      );
+    }
+    cancel?.check(); // nothing reaches the library once cancelled
+    await _place(File(tagged), target);
+    stage?.call('Getting lyrics');
 
-        final lyrics = withLyrics ? await _lyricsFor(videoId).catchError((_) => null) : null;
-        if (lyrics != null) {
-          // Lyrics live in their own folder so the download folder stays a plain list of tracks.
-          final lyricsDir = p.join(dir, 'lyrics');
-          await Directory(lyricsDir).create(recursive: true);
-          await File(p.join(lyricsDir, '$name.lrc')).writeAsString(lyrics);
-        }
-        return target;
-      } finally {
-        await temp?.delete(recursive: true).catchError((_) => temp!);
-      }
-    });
+    final lyrics = withLyrics ? await _lyricsFor(videoId).catchError((_) => null) : null;
+    if (lyrics != null) {
+      // Lyrics live in their own folder so the download folder stays a plain list of tracks.
+      final lyricsDir = p.join(dir, 'lyrics');
+      await Directory(lyricsDir).create(recursive: true);
+      await File(p.join(lyricsDir, '$name.lrc')).writeAsString(lyrics);
+    }
+    return target;
+  } finally {
+    await temp?.delete(recursive: true).catchError((_) => temp!);
+  }
+});
 
 // ---------- playing without downloading ----------
 
@@ -752,7 +778,7 @@ Future<StreamUrls> streamUrl(String videoId) => _guard(() async {
 
 /// The cover as a file in [folder], for the player, the mini player and the system controls.
 Future<String?> cacheCover(OnlineTrack track, String folder) async {
-  if (track.cover.isEmpty || track.videoId.isEmpty) return null;
+  if (track.cover.isEmpty || !_videoIdPattern.hasMatch(track.videoId)) return null;
   final file = File(p.join(folder, '${track.videoId}.jpg'));
   try {
     if (await file.exists() && await file.length() > 64) return file.path;
@@ -789,82 +815,93 @@ Future<void> _pruneCovers(String folder) async {
 /// Saves a song as an .m4a (AAC, as YouTube Music sends it) with title, artists, album,
 /// cover and lyrics written into its tags by the app itself. Tries each of [roots] in
 /// turn, because a phone may refuse the shared Music folder.
-Future<String> downloadOnPhone(OnlineTrack wanted, List<String> roots, {bool withLyrics = true, void Function(String stage)? stage}) =>
-    _guard(() async {
-      final named = _cut(_fileSafe('${wanted.artist.isNotEmpty ? '${wanted.artist.split(', ').first} - ' : ''}${wanted.title}'), 150);
-      final name = named.isNotEmpty ? named : (wanted.videoId.isNotEmpty ? wanted.videoId : 'track');
-      for (final root in roots) {
-        for (final ext in const ['.m4a', '.mp3', '.webm', '.opus']) {
-          final have = p.join(root, '$name$ext');
-          if (await exists(have)) return have;
-        }
-      }
-      stage?.call('Finding the song');
-      final track = await resolveOnline(wanted);
-      if (!_videoIdPattern.hasMatch(track.videoId)) throw const FriendlyError('This song cannot be downloaded right now. Try another result.');
+Future<String> downloadOnPhone(
+  OnlineTrack wanted,
+  List<String> roots, {
+  bool withLyrics = true,
+  void Function(String stage)? stage,
+  Cancel? cancel,
+}) => _guard(() async {
+  final named = _cut(_fileSafe('${wanted.artist.isNotEmpty ? '${wanted.artist.split(', ').first} - ' : ''}${wanted.title}'), 150);
+  final name = named.isNotEmpty ? named : (wanted.videoId.isNotEmpty ? wanted.videoId : 'track');
+  for (final root in roots) {
+    for (final ext in const ['.m4a', '.mp3', '.webm', '.opus']) {
+      final have = p.join(root, '$name$ext');
+      if (await exists(have)) return have;
+    }
+  }
+  stage?.call('Finding the song');
+  final track = await resolveOnline(wanted);
+  if (!_videoIdPattern.hasMatch(track.videoId)) throw const FriendlyError('This song cannot be downloaded right now. Try another result.');
 
-      final work = await Directory(await tempDir()).createTemp('lumora-');
+  final work = await Directory(await tempDir()).createTemp('lumora-');
+  try {
+    stage?.call('Downloading');
+    await tool(
+      ToolName.ytDlp,
+      [
+        '--no-playlist',
+        '--no-warnings',
+        '--no-part',
+        '-f',
+        'bestaudio[ext=m4a]/bestaudio',
+        '-o',
+        p.join(work.path, 'song.%(ext)s'),
+        'https://music.youtube.com/watch?v=${track.videoId}',
+      ],
+      const Duration(minutes: 5),
+      cancel: cancel,
+    );
+    final got = await work.list().where((e) => e is File && p.basenameWithoutExtension(e.path) == 'song').cast<File>().toList();
+    if (got.isEmpty || await got.first.length() < 20000) throw const FriendlyError('The download came back empty. Try again.');
+    final song = got.first;
+    final ext = p.extension(song.path).toLowerCase();
+
+    stage?.call('Getting lyrics');
+    final lyrics = withLyrics ? await lyricsOnline(track.videoId) : null;
+
+    if (ext == '.m4a') {
+      stage?.call('Adding cover and tags');
+      Uint8List? picture;
       try {
-        stage?.call('Downloading');
-        await tool(ToolName.ytDlp, [
-          '--no-playlist',
-          '--no-warnings',
-          '--no-part',
-          '-f',
-          'bestaudio[ext=m4a]/bestaudio',
-          '-o',
-          p.join(work.path, 'song.%(ext)s'),
-          'https://music.youtube.com/watch?v=${track.videoId}',
-        ], const Duration(minutes: 5));
-        final got = await work.list().where((e) => e is File && p.basenameWithoutExtension(e.path) == 'song').cast<File>().toList();
-        if (got.isEmpty || await got.first.length() < 20000) throw const FriendlyError('The download came back empty. Try again.');
-        final song = got.first;
-        final ext = p.extension(song.path).toLowerCase();
+        final saved = await _saveCover(track.cover, work.path);
+        if (saved != null) picture = await File(saved).readAsBytes();
+      } catch (_) {}
+      // Tagging rewrites the file: do it on a copy and keep the plain audio if the
+      // result does not read back, so a tagging problem never costs the song.
+      final tagged = File(p.join(work.path, 'tagged.m4a'));
+      try {
+        await song.copy(tagged.path);
+        await _tagInIsolate(tagged.path, track.title, track.artist, track.album, lyrics, picture);
+        await tagged.copy(song.path);
+      } catch (_) {}
+    }
 
-        stage?.call('Getting lyrics');
-        final lyrics = withLyrics ? await lyricsOnline(track.videoId) : null;
-
-        if (ext == '.m4a') {
-          stage?.call('Adding cover and tags');
-          Uint8List? picture;
+    cancel?.check(); // nothing reaches the library once cancelled
+    Object? problem;
+    for (final root in roots) {
+      try {
+        await Directory(root).create(recursive: true);
+        final target = p.join(root, '$name$ext');
+        await _place(song, target);
+        if (lyrics != null) {
+          // Beside the song too, where every player looks. The shared Music folder may refuse a non-audio file.
           try {
-            final saved = await _saveCover(track.cover, work.path);
-            if (saved != null) picture = await File(saved).readAsBytes();
-          } catch (_) {}
-          // Tagging rewrites the file: do it on a copy and keep the plain audio if the
-          // result does not read back, so a tagging problem never costs the song.
-          final tagged = File(p.join(work.path, 'tagged.m4a'));
-          try {
-            await song.copy(tagged.path);
-            await _tagInIsolate(tagged.path, track.title, track.artist, track.album, lyrics, picture);
-            await tagged.copy(song.path);
+            final dir = Directory(p.join(root, 'lyrics'));
+            await dir.create(recursive: true);
+            await File(p.join(dir.path, '$name.lrc')).writeAsString(lyrics);
           } catch (_) {}
         }
-
-        Object? problem;
-        for (final root in roots) {
-          try {
-            await Directory(root).create(recursive: true);
-            final target = p.join(root, '$name$ext');
-            await song.copy(target);
-            if (lyrics != null) {
-              // Beside the song too, where every player looks. The shared Music folder may refuse a non-audio file.
-              try {
-                final dir = Directory(p.join(root, 'lyrics'));
-                await dir.create(recursive: true);
-                await File(p.join(dir.path, '$name.lrc')).writeAsString(lyrics);
-              } catch (_) {}
-            }
-            return target;
-          } catch (e) {
-            problem = e;
-          }
-        }
-        throw FriendlyError('The song could not be saved on this phone. ($problem)');
-      } finally {
-        await work.delete(recursive: true).catchError((_) => work);
+        return target;
+      } catch (e) {
+        problem = e;
       }
-    });
+    }
+    throw FriendlyError('The song could not be saved on this phone. ($problem)');
+  } finally {
+    await work.delete(recursive: true).catchError((_) => work);
+  }
+});
 
 /// Top-level so the isolate is sent only these values.
 Future<void> _tagInIsolate(String path, String title, String artist, String album, String? lyrics, Uint8List? picture) => Isolate.run(() {

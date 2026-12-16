@@ -43,16 +43,18 @@ void main() {
       return f;
     }
 
-    test('broken, empty and unicode files are listed by file name, never crash', () async {
+    test('broken and unicode files are listed by file name, never crash; empty and hidden files are not songs', () async {
       put('corrupt.mp3');
       put('empty.flac', []);
+      put('._corrupt.mp3'); // what macOS leaves beside a copied song
+      put('.half-written.m4a'); // a download still being moved into place
       put('日本語 ñ émoji 🎵.mp3');
       put('Album/Deep/nested.opus');
       put('notes.txt');
       put('cover.jpg');
       await scan();
       final titles = (await all()).map((t) => t.title).toSet();
-      expect(titles, {'corrupt', 'empty', '日本語 ñ émoji 🎵', 'nested'});
+      expect(titles, {'corrupt', '日本語 ñ émoji 🎵', 'nested'});
       for (final t in await all()) {
         expect(t.artist, 'Unknown artist');
         expect(t.durationMs, 0);
@@ -211,7 +213,10 @@ void main() {
     });
 
     test('missing file returns null', () async {
-      expect(await loadEnergy(p.join(Directory.systemTemp.path, 'nope_${DateTime.now().microsecondsSinceEpoch}.mp3'), Directory.systemTemp.path), isNull);
+      expect(
+        await loadEnergy(p.join(Directory.systemTemp.path, 'nope_${DateTime.now().microsecondsSinceEpoch}.mp3'), Directory.systemTemp.path),
+        isNull,
+      );
     });
   });
 

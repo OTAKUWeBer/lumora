@@ -89,7 +89,10 @@ class _LumoraAppState extends ConsumerState<LumoraApp> {
     ref.read(soundProvider); // saved speed, equalizer and fades
     // Coming back to the app picks up songs downloaded in the meantime.
     _life = AppLifecycleListener(
-      onResume: () => ref.read(scanProvider.notifier).refreshIfStale(),
+      onResume: () {
+        ref.invalidate(musicAccessProvider); // access may have been given (or taken) in Settings meanwhile
+        ref.read(scanProvider.notifier).refreshIfStale();
+      },
     );
   }
 

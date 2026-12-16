@@ -90,6 +90,8 @@ class LibraryScreen extends ConsumerWidget {
         children: [
           _Header(theme: t, count: tracks.length, scan: scan, wide: wide),
           if (!wide) const _SearchBar(),
+          // The songs are kept while access is gone, but can't play until it's back.
+          if (!access) _AccessBar(theme: t),
           Expanded(
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 220),
@@ -128,6 +130,30 @@ class LibraryScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _AccessBar extends ConsumerWidget {
+  const _AccessBar({required this.theme});
+  final LumoraTheme theme;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => Container(
+    margin: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+    padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+    decoration: BoxDecoration(
+      color: theme.surfaceAlt,
+      borderRadius: theme.borderRadius,
+      border: Border.all(color: theme.accent.withValues(alpha: .35)),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text("Lumora can't read your music right now.", style: TextStyle(color: theme.text, fontSize: 13.5)),
+        ),
+        TextButton(onPressed: () => requestMusicAccess(ref), child: const Text('Allow access')),
+      ],
+    ),
+  );
 }
 
 class _Header extends ConsumerWidget {

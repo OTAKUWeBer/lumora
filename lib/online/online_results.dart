@@ -32,6 +32,32 @@ class OnlineResults extends ConsumerWidget {
     final current = s.query.toLowerCase() == query.trim().toLowerCase();
     final link = looksLikeLink(query);
     final pending = s.results.where((r) => s.jobs[r.url] == null || s.jobs[r.url]!.state == JobState.failed).length;
+    final active = s.jobs.values.where((j) => j.state == JobState.queued || j.state == JobState.working).length;
+    final cancelAll = active > 1
+        ? TextButton.icon(onPressed: c.cancelAll, icon: const Icon(Icons.close_rounded, size: 18), label: const Text('Cancel all'))
+        : null;
+
+    // The line above the list. Always the same height, so a button showing up in it
+    // (Cancel all) never moves the rows under a finger about to tap one.
+    Widget header(String label, {Widget? trailing}) => Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 16, 0),
+      child: SizedBox(
+        height: 40,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: t.textDim, fontSize: 12.5),
+              ),
+            ),
+            ?trailing,
+          ],
+        ),
+      ),
+    );
 
     Widget message(String text, {Widget? action}) => Center(
       child: Padding(
@@ -100,39 +126,21 @@ class OnlineResults extends ConsumerWidget {
               c.loadPicks();
             },
           ),
-        if (picking && (ready || !Platform.isAndroid))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 6, 16, 6),
-            child: Text(
-              s.picksTitle.isEmpty ? 'Some songs to start with' : s.picksTitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: t.textDim, fontSize: 12.5),
-            ),
-          ),
+        if (picking && (ready || !Platform.isAndroid)) header(s.picksTitle.isEmpty ? 'Some songs to start with' : s.picksTitle, trailing: cancelAll),
         if (current && s.results.isNotEmpty && !s.searching && (ready || !Platform.isAndroid))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 6, 16, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    Platform.isAndroid ? 'From YouTube Music · tap to play' : 'From YouTube Music · tap to play by streaming · download to keep',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: t.textDim, fontSize: 12.5),
-                  ),
-                ),
+          header(
+            Platform.isAndroid ? 'From YouTube Music · tap to play' : 'From YouTube Music · tap to play by streaming · download to keep',
+            trailing:
+                cancelAll ??
                 // Only for a pasted album or playlist: a normal search returns versions
                 // of the same song, which nobody wants all of.
-                if (link && s.results.length > 1 && pending > 0)
-                  TextButton.icon(
-                    onPressed: c.downloadAll,
-                    icon: const Icon(Icons.download_rounded, size: 18),
-                    label: Text('Download these $pending'),
-                  ),
-              ],
-            ),
+                (link && s.results.length > 1 && pending > 0
+                    ? TextButton.icon(
+                        onPressed: c.downloadAll,
+                        icon: const Icon(Icons.download_rounded, size: 18),
+                        label: Text('Download these $pending'),
+                      )
+                    : null),
           ),
         Expanded(child: body),
       ],
@@ -247,20 +255,36 @@ class _Row extends ConsumerWidget {
         icon: Icon(j == null ? Icons.download_rounded : Icons.refresh_rounded, color: t.textDim),
         onPressed: () => c.download(track),
       ),
-      JobState.queued => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Text('Queued', style: TextStyle(color: t.textDim, fontSize: 12.5)),
+      JobState.queued => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('Queued', style: TextStyle(color: t.textDim, fontSize: 12.5)),
+          IconButton(
+            tooltip: 'Take it out of the queue',
+            icon: Icon(Icons.close_rounded, color: t.textDim, size: 20),
+            onPressed: () => c.cancel(track),
+          ),
+        ],
       ),
-      JobState.working => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(j!.stage, style: TextStyle(color: t.textDim, fontSize: 12.5)),
-            const SizedBox(width: 10),
-            const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-          ],
-        ),
+      JobState.working => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(j!.stage, style: TextStyle(color: t.textDim, fontSize: 12.5)),
+          IconButton(
+            tooltip: 'Cancel the download',
+            onPressed: () => c.cancel(track),
+            icon: SizedBox.square(
+              dimension: 26,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  const SizedBox.expand(child: CircularProgressIndicator(strokeWidth: 2)),
+                  Icon(Icons.close_rounded, color: t.textDim, size: 15),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
       JobState.done => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),

@@ -41,19 +41,21 @@ jobs:
     runs-on: ubuntu-latest
     env:
       V: ${{ needs.version.outputs.version }}
-      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Set up the signing key
+        # Only this step sees the secrets; the actions before it never do.
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$ANDROID_KEYSTORE" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
             if [ "${{ github.event_name }}" = "push" ]; then
@@ -90,7 +92,7 @@ jobs:
             got=$("$signer" verify --print-certs "$f" | grep -m1 'certificate SHA-256' | awk '{print $NF}')
             echo "$(basename "$f"): $got"
             if [ "$got" != "$want" ]; then
-              if [ -n "$ANDROID_KEYSTORE" ]; then
+              if [ -f android/key.properties ]; then # the release key was set up
                 echo "::error::$(basename "$f") is not signed with Lumora's release key."; exit 1
               fi
               echo "::warning::$(basename "$f") is signed with a debug key."
@@ -113,7 +115,7 @@ jobs:
       V: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
@@ -149,7 +151,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev mpv
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true

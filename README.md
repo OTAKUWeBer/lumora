@@ -86,6 +86,7 @@ Results come from YouTube Music. Please only download music you have the right t
 - No ads, no analytics, no account.
 - Your library, playlists and settings stay on your device.
 - Lumora connects to the internet only for the Online section: searching, playing, downloading, and keeping its download tools up to date.
+- Its suggestions come from YouTube Music's charts, or from songs you downloaded through Online. Nothing else in your library is sent anywhere.
 
 ## Build it yourself
 
