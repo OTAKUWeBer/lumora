@@ -8,6 +8,7 @@ import '../../theme/lumora_theme.dart';
 import '../../theme/theme_controller.dart';
 import '../../widgets/art.dart';
 import '../../widgets/song_menu.dart';
+import '../../widgets/focus_tap.dart';
 
 /// Favourites and Glowing (built from your listening), then the playlists you made.
 class PlaylistsScreen extends ConsumerStatefulWidget {
@@ -171,8 +172,10 @@ class _Card extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = theme;
-    return GestureDetector(
+    return FocusTap(
       onTap: onTap,
+      radius: t.radius,
+      color: t.text,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 250),
         width: 210,

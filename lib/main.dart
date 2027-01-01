@@ -11,6 +11,7 @@ import 'package:smtc_windows/smtc_windows.dart';
 
 import 'app/shell.dart';
 import 'app/startup.dart';
+import 'core/device.dart';
 import 'core/player.dart';
 import 'core/pulse.dart';
 import 'core/sound.dart';
@@ -29,6 +30,7 @@ Future<void> main() async {
     return true;
   };
   MediaKit.ensureInitialized();
+  await Device.load();
   if (Platform.isWindows) {
     try {
       await SMTCWindows.initialize();

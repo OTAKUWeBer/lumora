@@ -18,6 +18,7 @@ import '../../theme/themes.dart';
 import '../../widgets/brand.dart';
 import '../library/library_screen.dart';
 import 'themes_screen.dart';
+import '../../widgets/focus_tap.dart';
 
 /// Folders a phone starts with; it finds songs everywhere anyway, so they aren't listed.
 const _phoneDefaults = {'/storage/emulated/0/Music', '/storage/emulated/0/Download', '/storage/emulated/0/Audio'};
@@ -222,7 +223,7 @@ class _ThemeStrip extends ConsumerWidget {
           final on = th.id == ctl.baseId;
           return Tooltip(
             message: th.tagline,
-            child: GestureDetector(
+            child: FocusTap(
               onTap: () => ctl.select(th),
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,

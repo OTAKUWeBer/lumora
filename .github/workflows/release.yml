@@ -92,6 +92,9 @@ jobs:
           flutter build apk --release --build-name "$V" --build-number "${{ github.run_number }}00"
           mkdir -p out
           cp build/app/outputs/flutter-apk/app-release.apk "out/Lumora-$V-android-universal.apk"
+          # The same app, under its own name so TV owners find it: it runs on every TV chip
+          # (32-bit Fire TV sticks too) and shows on the TV home screen.
+          cp build/app/outputs/flutter-apk/app-release.apk "out/Lumora-$V-android-tv.apk"
       - name: Build an APK per kind of device
         run: |
           flutter build apk --release --split-per-abi --build-name "$V" --build-number "${{ github.run_number }}00"
@@ -177,6 +180,42 @@ jobs:
           mkdir -p out stage
           cp -r build/linux/x64/release/bundle "stage/Lumora-$V-linux-x64"
           tar -C stage -czf "out/Lumora-$V-linux-x64.tar.gz" "Lumora-$V-linux-x64"
+      - name: Debian package
+        # For Ubuntu, Debian, Mint and Zorin: installs to /opt/lumora with a menu entry, and
+        # pulls in libmpv (Lumora loads libmpv.so.2 or .so.1, whichever the system has).
+        run: |
+          pkg=stage/deb
+          mkdir -p "$pkg/DEBIAN" "$pkg/opt/lumora" "$pkg/usr/bin" "$pkg/usr/share/applications" "$pkg/usr/share/icons/hicolor/256x256/apps"
+          cp -r build/linux/x64/release/bundle/. "$pkg/opt/lumora/"
+          ln -s /opt/lumora/lumora "$pkg/usr/bin/lumora"
+          python3 -c "from PIL import Image; Image.open('docs/logo.png').convert('RGBA').resize((256,256)).save('$pkg/usr/share/icons/hicolor/256x256/apps/lumora.png')" 2>/dev/null \
+            || cp docs/logo.png "$pkg/usr/share/icons/hicolor/256x256/apps/lumora.png"
+          cat > "$pkg/usr/share/applications/lumora.desktop" <<DESKTOP
+          [Desktop Entry]
+          Type=Application
+          Name=Lumora
+          Comment=A beautiful music player
+          Exec=/opt/lumora/lumora
+          Icon=lumora
+          Categories=AudioVideo;Audio;Player;
+          Terminal=false
+          DESKTOP
+          sed -i 's/^ *//' "$pkg/usr/share/applications/lumora.desktop"
+          cat > "$pkg/DEBIAN/control" <<CONTROL
+          Package: lumora
+          Version: $V
+          Architecture: amd64
+          Maintainer: Lumora <noreply@github.com>
+          Depends: libgtk-3-0t64 | libgtk-3-0, libmpv2 | libmpv1
+          Section: sound
+          Priority: optional
+          Homepage: https://github.com/${{ github.repository }}
+          Description: A beautiful music player
+           Plays your music library, with lyrics, themes and an optional online section.
+          CONTROL
+          find "$pkg" -type d -exec chmod 755 {} +
+          dpkg-deb --root-owner-group --build "$pkg" "out/Lumora-$V-linux-amd64.deb"
+          dpkg-deb --info "out/Lumora-$V-linux-amd64.deb"
       - uses: actions/upload-artifact@v4
         with:
           name: linux

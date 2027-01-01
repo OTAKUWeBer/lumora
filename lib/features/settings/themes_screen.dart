@@ -7,6 +7,7 @@ import '../../theme/lumora_theme.dart';
 import '../../theme/theme_controller.dart';
 import '../../theme/themes.dart';
 import '../../widgets/brand.dart';
+import '../../widgets/focus_tap.dart';
 
 /// Every theme as a live miniature of the player, grouped by mood.
 class ThemesScreen extends ConsumerWidget {
@@ -71,8 +72,9 @@ class _ThemeCard extends StatelessWidget {
     final t = theme;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      child: GestureDetector(
+      child: FocusTap(
         onTap: onTap,
+        radius: t.radius + 4,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 250),
           padding: const EdgeInsets.all(3),

@@ -65,4 +65,4 @@ git tag v2.2.0
 git push origin v2.2.0
 ```
 
-The **Release** workflow then builds Android, Windows and Linux, and publishes them with checksums. The Android signing key is stored as an encrypted repository secret and is never part of the code. To try the build without publishing, run the Release workflow by hand from the Actions tab.
+Before tagging, update the version in the README's download table (the heading and every link) and in `installer/lumora.iss`. The **Release** workflow then builds Android, Windows and Linux, and publishes them with checksums. The Android signing key is stored as an encrypted repository secret and is never part of the code. To try the build without publishing, run the Release workflow by hand from the Actions tab.

@@ -4,7 +4,7 @@
 
 # Lumora
 
-**A beautiful music player for Android, Windows and Linux.**
+**A beautiful music player for Android phones and TVs, Windows and Linux.**
 Play your own music, or find any song online. No ads, no accounts, no tracking.
 
 [**Download**](../../releases/latest) · [Features](#features) · [Build it yourself](#build-it-yourself) · [Contributing](CONTRIBUTING.md)
@@ -42,33 +42,26 @@ Play your own music, or find any song online. No ads, no accounts, no tracking.
 
 ![Lumora on a phone](docs/images/phone.png)
 
-## Download
+## Download Lumora 2.2.0
 
-Get the latest version from the [Releases page](../../releases/latest).
-
-### Android
-
-| File | Who it is for |
+| Device | File |
 |---|---|
-| `Lumora-<version>-android-arm64.apk` | **Most phones** (anything from the last several years). Start here. |
-| `Lumora-<version>-android-armv7.apk` | Older 32-bit phones |
-| `Lumora-<version>-android-x86_64.apk` | Chromebooks and emulators |
-| `Lumora-<version>-android-universal.apk` | Works on all of the above. Larger download; use it if you are not sure. |
+| Android phone or tablet (Android 7 or newer) | [Lumora-2.2.0-android-arm64.apk](../../releases/download/v2.2.0/Lumora-2.2.0-android-arm64.apk) |
+| Android TV, Google TV, Fire TV | [Lumora-2.2.0-android-tv.apk](../../releases/download/v2.2.0/Lumora-2.2.0-android-tv.apk) |
+| Older 32-bit Android phones | [Lumora-2.2.0-android-armv7.apk](../../releases/download/v2.2.0/Lumora-2.2.0-android-armv7.apk) |
+| Chromebooks and Android emulators | [Lumora-2.2.0-android-x86_64.apk](../../releases/download/v2.2.0/Lumora-2.2.0-android-x86_64.apk) |
+| Any Android device, if you are not sure | [Lumora-2.2.0-android-universal.apk](../../releases/download/v2.2.0/Lumora-2.2.0-android-universal.apk) |
+| Windows 10 and 11 | [Lumora-2.2.0-windows-setup.exe](../../releases/download/v2.2.0/Lumora-2.2.0-windows-setup.exe) |
+| Windows 10 and 11, no install | [Lumora-2.2.0-windows-portable.zip](../../releases/download/v2.2.0/Lumora-2.2.0-windows-portable.zip) |
+| Ubuntu, Debian, Mint, Zorin | [Lumora-2.2.0-linux-amd64.deb](../../releases/download/v2.2.0/Lumora-2.2.0-linux-amd64.deb) |
+| Any other Linux | [Lumora-2.2.0-linux-x64.tar.gz](../../releases/download/v2.2.0/Lumora-2.2.0-linux-x64.tar.gz) |
 
-Open the file on your phone and allow the install when Android asks.
+All releases: [Releases page](../../releases) · Checksums: `SHA256SUMS-2.2.0.txt` on the release.
 
-### Windows
-
-| File | What it is |
-|---|---|
-| `Lumora-<version>-windows-setup.exe` | **Installer.** Adds Lumora to the Start menu. No admin rights needed. |
-| `Lumora-<version>-windows-portable.zip` | **Portable.** Unzip anywhere and run `lumora.exe`. Nothing is installed. |
-
-### Linux
-
-| File | What it is |
-|---|---|
-| `Lumora-<version>-linux-x64.tar.gz` | Unpack and run `lumora`. Needs `libmpv` installed (`sudo apt install libmpv2` or your system's equivalent). |
+- **Android:** open the file and allow the install when Android asks.
+- **TV:** install the TV file with a sideloading app such as *Downloader* (on Fire TV, allow apps from unknown sources first). Lumora then shows on the TV's home screen, and the remote works throughout: arrows move, OK presses, and the play and skip keys work.
+- **Windows:** the installer adds Lumora to the Start menu and needs no admin rights. For the portable zip, unzip anywhere and run `lumora.exe`.
+- **Linux:** install the `.deb` with `sudo apt install ./Lumora-2.2.0-linux-amd64.deb`. For the `.tar.gz`, unpack it and run `lumora`; it needs `libmpv` (`sudo apt install libmpv2` or your system's equivalent).
 
 ## Using the Online section
 

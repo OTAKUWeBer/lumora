@@ -1,6 +1,10 @@
 package app.lumora.lumora
 
+import android.app.UiModeManager
 import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaMetadataRetriever
@@ -28,6 +32,16 @@ class MainActivity : AudioServiceActivity() {
         super.configureFlutterEngine(flutterEngine)
         val main = Handler(Looper.getMainLooper())
         OnlineEngine.attach(flutterEngine.dartExecutor.binaryMessenger, this)
+        // A TV (Android TV, Google TV, Fire TV) is driven by a remote: the app lays out
+        // its keys for that.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "lumora/device").setMethodCallHandler { call, result ->
+            if (call.method != "isTv") { result.notImplemented(); return@setMethodCallHandler }
+            val ui = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+            val tv = ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+                packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+                packageManager.hasSystemFeature("amazon.hardware.fire_tv")
+            result.success(tv)
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "lumora/decode").setMethodCallHandler { call, result ->
             if (call.method == "songs") {
                 thread(name = "lumora-songs") {

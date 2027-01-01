@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/device.dart';
 import '../../core/player.dart';
 import '../../core/volume.dart';
 import '../../online/controller.dart';
@@ -15,6 +16,7 @@ import '../../data/providers.dart';
 import '../../theme/backdrop.dart';
 import '../../theme/lumora_theme.dart';
 import '../../theme/theme_controller.dart';
+import '../../widgets/focus_tap.dart';
 import '../../widgets/art.dart';
 import '../lyrics/lyrics_view.dart';
 import '../../core/sleep.dart';
@@ -80,12 +82,15 @@ class _NowPlayingState extends ConsumerState<NowPlayingScreen> {
               const SingleActivator(LogicalKeyboardKey.keyL): () => setState(() => _lyrics = !_lyrics),
               const SingleActivator(LogicalKeyboardKey.space): p.toggle,
               const SingleActivator(LogicalKeyboardKey.keyK): p.toggle,
-              const SingleActivator(LogicalKeyboardKey.arrowRight): () => p.seekBy(const Duration(seconds: 10)),
-              const SingleActivator(LogicalKeyboardKey.arrowLeft): () => p.seekBy(const Duration(seconds: -10)),
+              // On a TV the arrows belong to the remote's moving between buttons.
+              if (!Device.tv) ...{
+                const SingleActivator(LogicalKeyboardKey.arrowRight): () => p.seekBy(const Duration(seconds: 10)),
+                const SingleActivator(LogicalKeyboardKey.arrowLeft): () => p.seekBy(const Duration(seconds: -10)),
+                const SingleActivator(LogicalKeyboardKey.arrowUp): () => volume.nudge(.05),
+                const SingleActivator(LogicalKeyboardKey.arrowDown): () => volume.nudge(-.05),
+              },
               const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true): p.next,
               const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true): p.previous,
-              const SingleActivator(LogicalKeyboardKey.arrowUp): () => volume.nudge(.05),
-              const SingleActivator(LogicalKeyboardKey.arrowDown): () => volume.nudge(-.05),
               const SingleActivator(LogicalKeyboardKey.keyM): volume.toggleMute,
               const SingleActivator(LogicalKeyboardKey.keyS): p.toggleShuffle,
               const SingleActivator(LogicalKeyboardKey.keyR): p.cycleRepeat,
@@ -136,9 +141,7 @@ class _NowPlayingState extends ConsumerState<NowPlayingScreen> {
                                   Expanded(
                                     child: AnimatedSwitcher(
                                       duration: const Duration(milliseconds: 350),
-                                      child: _lyrics
-                                          ? LyricsView(key: const ValueKey('l'), track: track)
-                                          : Center(key: const ValueKey('r'), child: record),
+                                      child: _lyrics ? LyricsView(key: const ValueKey('l'), track: track) : Center(key: const ValueKey('r'), child: record),
                                     ),
                                   ),
                                   info,
@@ -631,32 +634,37 @@ class _PlayButtonState extends ConsumerState<PlayButton> with SingleTickerProvid
       label: widget.playing ? 'Pause' : 'Play',
       onTap: widget.onTap,
       excludeSemantics: true,
-      child: GestureDetector(
-        onTapDown: (_) => setState(() => _down = true),
-        onTapCancel: () => setState(() => _down = false),
-        onTapUp: (_) {
-          setState(() => _down = false);
-          widget.onTap();
-        },
-        child: AnimatedScale(
-          scale: _down ? .9 : 1,
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutBack,
-          child: Container(
-            width: widget.size,
-            height: widget.size,
-            decoration: BoxDecoration(color: t.accent, borderRadius: BorderRadius.circular(t.radius == 0 ? 0 : widget.size / 2)),
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                AnimatedIcon(icon: AnimatedIcons.play_pause, progress: _c, color: t.onAccent, size: widget.size * .48),
-                // Waiting for the audio: a ring turns around the glyph.
-                if (spinner)
-                  SizedBox.square(
-                    dimension: widget.size * .82,
-                    child: CircularProgressIndicator(strokeWidth: widget.size > 50 ? 2.5 : 2, color: t.onAccent.withValues(alpha: .7)),
-                  ),
-              ],
+      child: FocusTap(
+        onTap: widget.onTap,
+        radius: t.radius == 0 ? 0 : widget.size / 2,
+        color: t.text,
+        child: GestureDetector(
+          onTapDown: (_) => setState(() => _down = true),
+          onTapCancel: () => setState(() => _down = false),
+          onTapUp: (_) {
+            setState(() => _down = false);
+            widget.onTap();
+          },
+          child: AnimatedScale(
+            scale: _down ? .9 : 1,
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutBack,
+            child: Container(
+              width: widget.size,
+              height: widget.size,
+              decoration: BoxDecoration(color: t.accent, borderRadius: BorderRadius.circular(t.radius == 0 ? 0 : widget.size / 2)),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  AnimatedIcon(icon: AnimatedIcons.play_pause, progress: _c, color: t.onAccent, size: widget.size * .48),
+                  // Waiting for the audio: a ring turns around the glyph.
+                  if (spinner)
+                    SizedBox.square(
+                      dimension: widget.size * .82,
+                      child: CircularProgressIndicator(strokeWidth: widget.size > 50 ? 2.5 : 2, color: t.onAccent.withValues(alpha: .7)),
+                    ),
+                ],
+              ),
             ),
           ),
         ),

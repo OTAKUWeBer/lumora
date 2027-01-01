@@ -18,6 +18,7 @@ import '../../theme/lumora_theme.dart';
 import '../../theme/theme_controller.dart';
 import '../../widgets/art.dart';
 import '../../widgets/brand.dart';
+import '../../widgets/focus_tap.dart';
 
 Future<void> pickFolder(WidgetRef ref) async {
   // ignore: deprecated_member_use — Lumora scans by file path, which this returns.
@@ -520,7 +521,7 @@ class _HoverableState extends State<_Hoverable> {
     cursor: SystemMouseCursors.click,
     onEnter: (_) => setState(() => _h = true),
     onExit: (_) => setState(() => _h = false),
-    child: GestureDetector(
+    child: FocusTap(
       onTap: widget.onTap,
       child: AnimatedScale(scale: _h ? 1.035 : 1, duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic, child: widget.child),
     ),

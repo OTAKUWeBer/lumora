@@ -16,6 +16,8 @@ import '../theme/backdrop.dart';
 import '../theme/lumora_theme.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/brand.dart';
+import '../core/device.dart';
+import '../widgets/focus_tap.dart';
 
 /// Online needs desktop-only tools, so phones don't get the section.
 final _tabs = [
@@ -95,6 +97,18 @@ class _ShellState extends ConsumerState<Shell> {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.space, control: true): p.toggle,
+        // The play, pause and skip keys on a TV remote or keyboard.
+        const SingleActivator(LogicalKeyboardKey.mediaPlayPause): p.toggle,
+        const SingleActivator(LogicalKeyboardKey.mediaPlay): () {
+          if (!ref.read(playerProvider).playing) p.toggle();
+        },
+        const SingleActivator(LogicalKeyboardKey.mediaPause): () {
+          if (ref.read(playerProvider).playing) p.toggle();
+        },
+        const SingleActivator(LogicalKeyboardKey.mediaTrackNext): p.next,
+        const SingleActivator(LogicalKeyboardKey.mediaTrackPrevious): p.previous,
+        const SingleActivator(LogicalKeyboardKey.mediaFastForward): () => p.seekBy(const Duration(seconds: 10)),
+        const SingleActivator(LogicalKeyboardKey.mediaRewind): () => p.seekBy(const Duration(seconds: -10)),
         const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): p.next,
         const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): p.previous,
         const SingleActivator(LogicalKeyboardKey.arrowUp, control: true): () => ref.read(volumeProvider.notifier).nudge(.05),
@@ -195,8 +209,12 @@ class _NavItemState extends State<_NavItem> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
+      child: FocusTap(
         onTap: widget.onTap,
+        // On a TV the remote starts on the open section.
+        autofocus: Device.tv && widget.selected,
+        radius: t.radius * .7,
+        color: t.accent,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
