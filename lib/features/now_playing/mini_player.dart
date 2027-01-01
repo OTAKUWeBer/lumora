@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/player.dart';
 import '../../core/volume.dart';
+import '../../online/controller.dart';
 import '../../widgets/live_bars.dart';
 import '../../theme/theme_controller.dart';
 import '../../widgets/art.dart';
@@ -90,11 +91,13 @@ class MiniPlayer extends ConsumerWidget {
                             ),
                           ),
                           IconButton(
+                            tooltip: 'Previous',
                             icon: Icon(Icons.skip_previous_rounded, color: t.text),
                             onPressed: p.previous,
                           ),
                           PlayButton(playing: s.playing, size: 42, onTap: p.toggle),
                           IconButton(
+                            tooltip: 'Next',
                             icon: Icon(Icons.skip_next_rounded, color: t.text),
                             onPressed: p.next,
                           ),
@@ -105,7 +108,12 @@ class MiniPlayer extends ConsumerWidget {
                         ],
                       ),
                     ),
-                    _Progress(color: t.accent, track: t.textDim.withValues(alpha: .15), durationMs: s.duration.inMilliseconds),
+                    _Progress(
+                      color: t.accent,
+                      track: t.textDim.withValues(alpha: .15),
+                      durationMs: s.duration.inMilliseconds,
+                      stream: onlineFor(track.path) != null,
+                    ),
                   ],
                 ),
               ),
@@ -115,17 +123,25 @@ class MiniPlayer extends ConsumerWidget {
 }
 
 class _Progress extends ConsumerWidget {
-  const _Progress({required this.color, required this.track, required this.durationMs});
+  const _Progress({required this.color, required this.track, required this.durationMs, required this.stream});
   final Color color, track;
   final int durationMs;
 
+  /// The song playing is online: it may be waiting for the network.
+  final bool stream;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // An online song getting ready to play (tapped in Online), or the one playing
+    // waiting for its connection: the line runs to show something is happening.
+    // Only once Online has been opened: watching it would start it (and its tool check).
+    final preparing = ref.exists(onlineProvider) && ref.watch(onlineProvider.select((o) => o.loading.isNotEmpty));
+    final waiting = stream && (ref.watch(bufferingProvider).value ?? false);
     final pos = ref.watch(positionProvider).value ?? Duration.zero;
     final f = durationMs <= 0 ? 0.0 : (pos.inMilliseconds / durationMs).clamp(0.0, 1.0);
     return SizedBox(
       height: 2.5,
-      child: LinearProgressIndicator(value: f, color: color, backgroundColor: track),
+      child: LinearProgressIndicator(value: preparing || waiting ? null : f, color: color, backgroundColor: track),
     );
   }
 }

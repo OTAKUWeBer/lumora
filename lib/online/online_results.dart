@@ -419,7 +419,68 @@ class OnlineSettings extends ConsumerWidget {
                   ),
                 ),
         ),
+        _QualityTile(
+          icon: Icons.graphic_eq_rounded,
+          title: Platform.isAndroid ? 'Sound quality on Wi-Fi' : 'Sound quality',
+          value: c.quality,
+          onChanged: (q) => c.setQuality(q),
+        ),
+        if (Platform.isAndroid)
+          _QualityTile(
+            icon: Icons.signal_cellular_alt_rounded,
+            title: 'Sound quality on mobile data',
+            value: c.mobileQuality,
+            onChanged: (q) => c.setQuality(q, mobile: true),
+          ),
+        // Rebuilt with the state, so the size is fresh after a song is kept or cleared.
+        FutureBuilder<int>(
+          future: c.keptSize(),
+          builder: (context, size) {
+            final mb = ((size.data ?? 0) / (1024 * 1024)).round();
+            return SwitchListTile(
+              secondary: const Icon(Icons.offline_pin_outlined),
+              title: const Text('Keep songs you play'),
+              subtitle: Text(
+                'Songs that played through stay on this device (up to 500 MB, oldest go first), '
+                'so playing them again starts at once and works with no internet.'
+                '${size.hasData ? (mb > 0 ? ' $mb MB used.' : ' Nothing kept yet.') : ''}',
+              ),
+              value: c.keepSongs,
+              onChanged: c.setKeepSongs,
+            );
+          },
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: TextButton(onPressed: c.clearKept, child: const Text('Clear kept songs')),
+          ),
+        ),
       ],
     );
   }
+}
+
+class _QualityTile extends StatelessWidget {
+  const _QualityTile({required this.icon, required this.title, required this.value, required this.onChanged});
+  final IconData icon;
+  final String title;
+  final StreamQuality value;
+  final ValueChanged<StreamQuality> onChanged;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    leading: Icon(icon),
+    title: Text(title),
+    subtitle: Text(value.about),
+    trailing: DropdownButton<StreamQuality>(
+      value: value,
+      underline: const SizedBox.shrink(),
+      onChanged: (q) {
+        if (q != null) onChanged(q);
+      },
+      items: [for (final q in StreamQuality.values) DropdownMenuItem(value: q, child: Text(q.label))],
+    ),
+  );
 }

@@ -49,6 +49,12 @@ final playerProvider = NotifierProvider<LumoraPlayer, NowState>(LumoraPlayer.new
 /// Position ticks separately so only the scrubber and lyrics rebuild 10x a second.
 final positionProvider = StreamProvider<Duration>((ref) => ref.watch(playerProvider.notifier).player.stream.position);
 
+/// Waiting for audio (an online song loading or its connection slowing down).
+final bufferingProvider = StreamProvider<bool>((ref) => ref.watch(playerProvider.notifier).player.stream.buffering);
+
+/// How far ahead of the start the song has been loaded, for the seek bar of an online song.
+final bufferedProvider = StreamProvider<Duration>((ref) => ref.watch(playerProvider.notifier).player.stream.buffer);
+
 /// Holds the libmpv player (gapless) and mirrors it to the OS media controls.
 class LumoraPlayer extends Notifier<NowState> {
   late final Player player;
@@ -111,10 +117,16 @@ class LumoraPlayer extends Notifier<NowState> {
       )
       ..add(
         player.stream.playlist.listen((pl) {
+          final before = state.current, beforeIndex = state.index, heard = _lastPos;
           final q = [for (final m in pl.medias) ?_byUri[key(m.uri)]];
           final changedTrack = pl.index != state.index || q.length != state.queue.length;
           state = state.copyWith(queue: q.length == pl.medias.length ? q : state.queue, index: pl.index);
           if (changedTrack) _syncOs();
+          // The queue moved on by itself: the song ended, or its connection did.
+          if (before != null && state.current?.path != before.path) {
+            if (!_movedByHand) _checkEarlyEnd(before, beforeIndex, heard);
+            _movedByHand = false;
+          }
         }),
       )
       ..add(
@@ -124,7 +136,14 @@ class LumoraPlayer extends Notifier<NowState> {
           _fixStoredLength(d);
         }),
       )
-      ..add(player.stream.completed.listen((_) => _syncOs()))
+      ..add(
+        player.stream.completed.listen((done) {
+          _syncOs();
+          // The last song of the queue stopping early.
+          final cur = state.current;
+          if (done && cur != null) _checkEarlyEnd(cur, state.index, _lastPos);
+        }),
+      )
       ..add(player.stream.rate.listen((_) => _syncOs())) // speed shown to the lockscreen's progress bar
       ..add(player.stream.error.listen(_onError))
       ..add(player.stream.position.listen(_countPlay))
@@ -381,6 +400,7 @@ class LumoraPlayer extends Notifier<NowState> {
         if (cur != null) await reopenCurrent(cur.path, at: _lastPos);
       } else {
         _rescues = 0;
+        _byHand();
         await player.next(); // this song won't play here: move on
       }
     } catch (_) {
@@ -438,6 +458,7 @@ class LumoraPlayer extends Notifier<NowState> {
   Future<void> playQueue(List<Track> tracks, {int start = 0, bool reopen = false, bool autoplay = true}) async {
     if (tracks.isEmpty) return;
     if (!reopen) _queueStarts++;
+    _byHand();
     final mine = _queueStarts;
     start = start.clamp(0, tracks.length - 1);
     final medias = [for (final t in tracks) Media(t.path)];
@@ -582,6 +603,7 @@ class LumoraPlayer extends Notifier<NowState> {
       // foreground until it plays (or fails again).
       _parkedAt = null;
       _netProbe?.cancel();
+      _byHand();
       await _freshOutput();
       await _goTo(parked);
       await player.play();
@@ -605,12 +627,14 @@ class LumoraPlayer extends Notifier<NowState> {
   }
 
   Future<void> next() async {
+    _byHand();
     _unpark();
     await _freshOutput();
     await player.next();
   }
 
   Future<void> previous() async {
+    _byHand();
     _unpark();
     await _freshOutput();
     if (player.state.position > const Duration(seconds: 3)) return player.seek(Duration.zero);
@@ -618,12 +642,24 @@ class LumoraPlayer extends Notifier<NowState> {
   }
 
   Future<void> seek(Duration d) async {
+    _seeks++;
     await player.seek(d);
     _syncOs();
   }
 
+  /// Jumps [by] forwards (or backwards), kept within the song.
+  Future<void> seekBy(Duration by) {
+    // Half a second short of the end, so a jump forward never skips the song by accident.
+    final last = player.state.duration - const Duration(milliseconds: 500);
+    var to = player.state.position + by;
+    if (last > Duration.zero && to > last) to = last;
+    if (to < Duration.zero) to = Duration.zero;
+    return seek(to);
+  }
+
   /// Plays song [i] of the queue.
   Future<void> jump(int i) async {
+    _byHand();
     _unpark();
     final go = await _mayPlay();
     await _freshOutput();
@@ -663,11 +699,17 @@ class LumoraPlayer extends Notifier<NowState> {
 
   /// Opens the same queue again with the current song at a new address (an online stream
   /// whose old address stopped working) and carries on from where it was.
-  Future<void> reopenCurrent(String newPath, {Duration at = Duration.zero}) async {
-    final cur = state.current;
-    if (cur == null) return;
-    final index = state.index;
+  Future<void> reopenCurrent(String newPath, {Duration at = Duration.zero}) => _reopenAt(state.index, newPath, at);
+
+  Future<void> _reopenAt(int index, String newPath, Duration at) async {
+    if (index < 0 || index >= state.queue.length) return;
+    final cur = state.queue[index];
     final queue = [for (var i = 0; i < state.queue.length; i++) i == index ? cur.copyWith(path: newPath) : state.queue[i]];
+    _seeks++; // it no longer plays through from the start
+    if (at > Duration.zero) {
+      if (partWay.length > 200) partWay.clear();
+      partWay.add(newPath);
+    }
     await playQueue(queue, start: index, reopen: true);
     final starts = _queueStarts;
     if (at > const Duration(seconds: 3)) {
@@ -676,6 +718,58 @@ class LumoraPlayer extends Notifier<NowState> {
         // Only if that song is still the one playing: another may have been chosen meanwhile.
         if (_queueStarts == starts && state.current?.path == newPath) await player.seek(at);
       } catch (_) {}
+    }
+  }
+
+  // ── an online song whose connection ended early ─────────────
+  /// Gets a new address for an online song, or null (set by the Online section).
+  Future<String?> Function(Track t)? renew;
+
+  /// How many times the time has been moved by hand (or a song reopened part way). An
+  /// online song is kept on disk only when it loaded in one go from the start.
+  int get seeks => _seeks;
+  int _seeks = 0;
+
+  /// Online addresses opened part way through a song (so the player never had its start).
+  final partWay = <String>{};
+
+  /// The last time the user (or the stall watch) moved to another song. A song change
+  /// soon after is theirs, not a song ending.
+  DateTime _handMove = DateTime(2000);
+  int _handMoves = 0;
+  bool get _movedByHand => DateTime.now().difference(_handMove) < const Duration(seconds: 3);
+  set _movedByHand(bool on) => _handMove = on ? DateTime.now() : DateTime(2000);
+  void _byHand() {
+    _handMoves++;
+    _movedByHand = true;
+  }
+
+  bool _reviving = false;
+
+  /// An online song that stopped well before its end, with the queue moving on (or ending):
+  /// its address died part way (a new network, or it ran out). Get a new one and carry on
+  /// from the same spot, as long as nothing else was chosen meanwhile.
+  void _checkEarlyEnd(Track t, int index, Duration heard) {
+    final len = Duration(milliseconds: t.durationMs);
+    if (renew == null || _reviving || !t.path.startsWith('http')) return;
+    if (len < const Duration(seconds: 30) || heard < const Duration(seconds: 3) || heard > len - const Duration(seconds: 10)) return;
+    unawaited(_revive(t, index, heard));
+  }
+
+  Future<void> _revive(Track t, int index, Duration at) async {
+    _reviving = true;
+    final starts = _queueStarts, moves = _handMoves;
+    try {
+      final fresh = await renew!(t);
+      if (fresh == null || fresh == t.path || starts != _queueStarts || moves != _handMoves) return;
+      final now = state.index;
+      if ((now != index && now != index + 1) || index >= state.queue.length || state.queue[index].path != t.path) return;
+      debugPrint('playback: ${t.title} stopped early at $at; carrying on with a new address');
+      await _reopenAt(index, fresh, at);
+    } catch (e) {
+      debugPrint('playback: could not carry on: $e');
+    } finally {
+      _reviving = false;
     }
   }
 

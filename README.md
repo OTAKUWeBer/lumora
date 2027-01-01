@@ -79,6 +79,8 @@ Online is optional and off until you use it.
 
 Search for a song, or paste a Spotify or YouTube link. Tap a result to play it, or tap the download button to save it to your library. Downloads go to `Music/Lumora` unless you choose another folder in Settings.
 
+In **Settings → Online** you can choose the sound quality (Best, Balanced or Data saver), and on a phone a separate one for mobile data. Songs you play through are kept on the device (up to 500 MB), so playing them again starts at once and works offline; turn this off or clear them there. Lumora keeps yt-dlp up to date by itself.
+
 Results come from YouTube Music. Please only download music you have the right to.
 
 ## Privacy

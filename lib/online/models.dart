@@ -61,6 +61,23 @@ class OnlineList {
   final List<OnlineTrack> tracks;
 }
 
+/// How good an online song sounds, against how much data it takes.
+enum StreamQuality {
+  /// The best YouTube has (Opus around 130-160 kbps).
+  best('Best', 'The best sound YouTube has. About 1.2 MB a minute.'),
+
+  /// Close to 128 kbps.
+  balanced('Balanced', 'Nearly as good, a little less data. About 1 MB a minute.'),
+
+  /// The smallest copy (around 50 kbps): for mobile data.
+  saver('Data saver', 'The smallest copy. Fine on a phone speaker. About 0.4 MB a minute.');
+
+  const StreamQuality(this.label, this.about);
+  final String label, about;
+
+  static StreamQuality byName(String? name, StreamQuality fallback) => values.firstWhere((q) => q.name == name, orElse: () => fallback);
+}
+
 class Tools {
   const Tools({required this.ytDlp, required this.ffmpeg});
   final bool ytDlp;

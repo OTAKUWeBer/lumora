@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -59,6 +60,8 @@ class _NowPlayingState extends ConsumerState<NowPlayingScreen> {
       );
     }
     final wide = MediaQuery.sizeOf(context).width > 900;
+    final p = ref.read(playerProvider.notifier);
+    final volume = ref.read(volumeProvider.notifier);
 
     final record = _SpinRecord(track: track, playing: s.playing);
     final info = _Info(track: track, theme: t);
@@ -70,9 +73,29 @@ class _NowPlayingState extends ConsumerState<NowPlayingScreen> {
         theme: t,
         child: SafeArea(
           child: CallbackShortcuts(
+            // This screen is a route of its own, so the library's Ctrl shortcuts don't reach
+            // it: they are repeated here, along with plain keys for the usual player moves.
             bindings: {
               const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.pop(context),
               const SingleActivator(LogicalKeyboardKey.keyL): () => setState(() => _lyrics = !_lyrics),
+              const SingleActivator(LogicalKeyboardKey.space): p.toggle,
+              const SingleActivator(LogicalKeyboardKey.keyK): p.toggle,
+              const SingleActivator(LogicalKeyboardKey.arrowRight): () => p.seekBy(const Duration(seconds: 10)),
+              const SingleActivator(LogicalKeyboardKey.arrowLeft): () => p.seekBy(const Duration(seconds: -10)),
+              const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true): p.next,
+              const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true): p.previous,
+              const SingleActivator(LogicalKeyboardKey.arrowUp): () => volume.nudge(.05),
+              const SingleActivator(LogicalKeyboardKey.arrowDown): () => volume.nudge(-.05),
+              const SingleActivator(LogicalKeyboardKey.keyM): volume.toggleMute,
+              const SingleActivator(LogicalKeyboardKey.keyS): p.toggleShuffle,
+              const SingleActivator(LogicalKeyboardKey.keyR): p.cycleRepeat,
+              const SingleActivator(LogicalKeyboardKey.keyQ): () => showUpNext(context),
+              const SingleActivator(LogicalKeyboardKey.space, control: true): p.toggle,
+              const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): p.next,
+              const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): p.previous,
+              const SingleActivator(LogicalKeyboardKey.arrowUp, control: true): () => volume.nudge(.05),
+              const SingleActivator(LogicalKeyboardKey.arrowDown, control: true): () => volume.nudge(-.05),
+              const SingleActivator(LogicalKeyboardKey.keyM, control: true): volume.toggleMute,
             },
             child: Focus(
               autofocus: true,
@@ -284,7 +307,16 @@ class _Info extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final live = ref.watch(tracksProvider).value?.firstWhere((x) => x.id == track.id, orElse: () => track) ?? track;
+    // Only this song's heart: not a rebuild whenever anything in the library changes.
+    final favorite = ref.watch(
+      tracksProvider.select((v) {
+        for (final x in v.value ?? const <Track>[]) {
+          if (x.id == track.id) return x.favorite;
+        }
+        return track.favorite;
+      }),
+    );
+    Track live() => ref.read(tracksProvider).value?.firstWhere((x) => x.id == track.id, orElse: () => track) ?? track;
     final online = onlineFor(track.path);
     return Row(
       children: [
@@ -345,9 +377,10 @@ class _Info extends ConsumerWidget {
         else
           IconButton(
             iconSize: 26,
-            icon: Icon(live.favorite ? Icons.favorite : Icons.favorite_border, color: live.favorite ? theme.accent : theme.textDim),
-            onPressed: () => ref.read(dbProvider).toggleFavorite(live),
-          ).animate(key: ValueKey(live.favorite)).scale(begin: const Offset(.7, .7), duration: 300.ms, curve: Curves.easeOutBack),
+            tooltip: favorite ? 'Remove from favourites' : 'Add to favourites',
+            icon: Icon(favorite ? Icons.favorite : Icons.favorite_border, color: favorite ? theme.accent : theme.textDim),
+            onPressed: () => ref.read(dbProvider).toggleFavorite(live()),
+          ).animate(key: ValueKey(favorite)).scale(begin: const Offset(.7, .7), duration: 300.ms, curve: Curves.easeOutBack),
       ],
     );
   }
@@ -356,9 +389,12 @@ class _Info extends ConsumerWidget {
 /// Dragging previews the time and seeks once on release, instead of firing a seek
 /// for every pixel (which makes libmpv stutter). Only this bar rebuilds on position ticks.
 class _SeekBar extends ConsumerStatefulWidget {
-  const _SeekBar({required this.duration, required this.theme, this.inline = false});
+  const _SeekBar({required this.duration, required this.theme, this.stream = false, this.inline = false});
   final Duration duration;
   final LumoraTheme theme;
+
+  /// An online song: the bar also shows how much of it has loaded.
+  final bool stream;
 
   /// Times on either side of the bar (desktop) instead of underneath it.
   final bool inline;
@@ -370,30 +406,62 @@ class _SeekBar extends ConsumerStatefulWidget {
 class _SeekBarState extends ConsumerState<_SeekBar> {
   double? _drag;
 
+  /// Where a seek was asked to go. Shown until the player reports being there, so the
+  /// thumb doesn't jump back to the old spot for a moment after letting go.
+  double? _target;
+  Timer? _targetEnd;
+
+  @override
+  void dispose() {
+    _targetEnd?.cancel();
+    super.dispose();
+  }
+
+  void _seek(double v) {
+    ref.read(playerProvider.notifier).seek(Duration(milliseconds: v.round()));
+    _targetEnd?.cancel();
+    // An online song may take a while to get there: give up waiting after a few seconds.
+    _targetEnd = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _target = null);
+    });
+    setState(() {
+      _drag = null;
+      _target = v;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final dur = widget.duration;
     final max = dur.inMilliseconds.toDouble().clamp(1.0, double.infinity);
-    final live = ref.watch(positionProvider).value ?? Duration.zero;
-    final shown = _drag ?? live.inMilliseconds.toDouble();
-    final pos = Duration(milliseconds: shown.clamp(0, max).round());
+    final live = (ref.watch(positionProvider).value ?? Duration.zero).inMilliseconds.toDouble();
+    if (_target != null && (live - _target!).abs() < 1000) {
+      _target = null; // arrived: follow the player again
+      _targetEnd?.cancel();
+    }
+    final shown = (_drag ?? _target ?? live).clamp(0.0, max);
+    final pos = Duration(milliseconds: shown.round());
     final left = dur - pos;
-    final slider = Slider(
-      value: shown.clamp(0, max),
-      max: max,
-      onChanged: (v) => setState(() => _drag = v),
-      onChangeEnd: (v) {
-        ref.read(playerProvider.notifier).seek(Duration(milliseconds: v.round()));
-        setState(() => _drag = null);
-      },
+    final loaded = widget.stream ? (ref.watch(bufferedProvider).value ?? Duration.zero).inMilliseconds.toDouble().clamp(0.0, max) : null;
+    final slider = SliderTheme(
+      data: SliderTheme.of(context).copyWith(secondaryActiveTrackColor: widget.theme.textDim.withValues(alpha: .45)),
+      child: Slider(
+        value: shown,
+        max: max,
+        secondaryTrackValue: loaded,
+        semanticFormatterCallback: (v) => '${fmt(Duration(milliseconds: v.round()))} of ${fmt(dur)}',
+        onChanged: (v) => setState(() => _drag = v),
+        onChangeEnd: _seek,
+      ),
     );
+    final elapsed = fmt(pos);
     final remaining = '-${fmt(left.isNegative ? Duration.zero : left)}';
     if (widget.inline) {
       return Row(
         children: [
           SizedBox(
             width: 52,
-            child: Text(fmt(pos), textAlign: TextAlign.right, style: widget.theme.mono(12)),
+            child: Text(elapsed, textAlign: TextAlign.right, style: widget.theme.mono(12)),
           ),
           Expanded(child: slider),
           SizedBox(width: 52, child: Text(remaining, style: widget.theme.mono(12))),
@@ -402,22 +470,14 @@ class _SeekBarState extends ConsumerState<_SeekBar> {
     }
     return Column(
       children: [
-        Slider(
-          value: shown.clamp(0, max),
-          max: max,
-          onChanged: (v) => setState(() => _drag = v),
-          onChangeEnd: (v) {
-            ref.read(playerProvider.notifier).seek(Duration(milliseconds: v.round()));
-            setState(() => _drag = null);
-          },
-        ),
+        slider,
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 22),
           child: Row(
             children: [
-              Text(fmt(pos), style: widget.theme.mono(12)),
+              Text(elapsed, style: widget.theme.mono(12)),
               const Spacer(),
-              Text('-${fmt(left.isNegative ? Duration.zero : left)}', style: widget.theme.mono(12)),
+              Text(remaining, style: widget.theme.mono(12)),
             ],
           ),
         ),
@@ -438,6 +498,7 @@ class _Controls extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = ref.read(playerProvider.notifier);
+    final stream = onlineFor(state.current?.path ?? '') != null;
     final shuffle = IconButton(
       tooltip: 'Shuffle',
       icon: Icon(Icons.shuffle_rounded, color: state.shuffle ? theme.accent : theme.textDim),
@@ -468,7 +529,7 @@ class _Controls extends ConsumerWidget {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _SeekBar(duration: state.duration, theme: theme, inline: true),
+          _SeekBar(duration: state.duration, theme: theme, stream: stream, inline: true),
           const SizedBox(height: 6),
           Row(
             children: [
@@ -492,7 +553,7 @@ class _Controls extends ConsumerWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        _SeekBar(duration: state.duration, theme: theme),
+        _SeekBar(duration: state.duration, theme: theme, stream: stream),
         const SizedBox(height: 8),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -528,6 +589,26 @@ class _PlayButtonState extends ConsumerState<PlayButton> with SingleTickerProvid
   late final _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 260), value: widget.playing ? 1 : 0);
   bool _down = false;
 
+  /// Waiting for audio for longer than a blink (an online song loading, a slow connection).
+  /// Opening a file waits a few milliseconds too: that never shows.
+  bool _waiting = false;
+  Timer? _wait;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<AsyncValue<bool>>(bufferingProvider, (_, b) {
+      _wait?.cancel();
+      if (b.value ?? false) {
+        _wait = Timer(const Duration(milliseconds: 400), () {
+          if (mounted) setState(() => _waiting = true);
+        });
+      } else if (_waiting) {
+        setState(() => _waiting = false);
+      }
+    }, fireImmediately: true);
+  }
+
   @override
   void didUpdateWidget(PlayButton old) {
     super.didUpdateWidget(old);
@@ -536,6 +617,7 @@ class _PlayButtonState extends ConsumerState<PlayButton> with SingleTickerProvid
 
   @override
   void dispose() {
+    _wait?.cancel();
     _c.dispose();
     super.dispose();
   }
@@ -543,23 +625,39 @@ class _PlayButtonState extends ConsumerState<PlayButton> with SingleTickerProvid
   @override
   Widget build(BuildContext context) {
     final t = ref.watch(themeProvider);
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _down = true),
-      onTapCancel: () => setState(() => _down = false),
-      onTapUp: (_) {
-        setState(() => _down = false);
-        widget.onTap();
-      },
-      child: AnimatedScale(
-        scale: _down ? .9 : 1,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutBack,
-        child: Container(
-          width: widget.size,
-          height: widget.size,
-          decoration: BoxDecoration(color: t.accent, borderRadius: BorderRadius.circular(t.radius == 0 ? 0 : widget.size / 2)),
-          child: Center(
-            child: AnimatedIcon(icon: AnimatedIcons.play_pause, progress: _c, color: t.onAccent, size: widget.size * .48),
+    final spinner = widget.playing && _waiting;
+    return Semantics(
+      button: true,
+      label: widget.playing ? 'Pause' : 'Play',
+      onTap: widget.onTap,
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTapDown: (_) => setState(() => _down = true),
+        onTapCancel: () => setState(() => _down = false),
+        onTapUp: (_) {
+          setState(() => _down = false);
+          widget.onTap();
+        },
+        child: AnimatedScale(
+          scale: _down ? .9 : 1,
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutBack,
+          child: Container(
+            width: widget.size,
+            height: widget.size,
+            decoration: BoxDecoration(color: t.accent, borderRadius: BorderRadius.circular(t.radius == 0 ? 0 : widget.size / 2)),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                AnimatedIcon(icon: AnimatedIcons.play_pause, progress: _c, color: t.onAccent, size: widget.size * .48),
+                // Waiting for the audio: a ring turns around the glyph.
+                if (spinner)
+                  SizedBox.square(
+                    dimension: widget.size * .82,
+                    child: CircularProgressIndicator(strokeWidth: widget.size > 50 ? 2.5 : 2, color: t.onAccent.withValues(alpha: .7)),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -674,10 +772,19 @@ class _SpinRecordState extends ConsumerState<_SpinRecord> with SingleTickerProvi
                     ),
                   ),
                 ),
-                _BeatGlow(
-                  theme: t,
-                  radius: t.radius * .7,
-                  child: _Sleeve(art: widget.track.artPath, size: sleeve, theme: t),
+                // Swipe the cover sideways to skip, like the mini player (the record scrubs).
+                GestureDetector(
+                  onHorizontalDragEnd: (d) {
+                    final v = d.primaryVelocity ?? 0;
+                    final p = ref.read(playerProvider.notifier);
+                    if (v < -350) p.next();
+                    if (v > 350) p.previous();
+                  },
+                  child: _BeatGlow(
+                    theme: t,
+                    radius: t.radius * .7,
+                    child: _Sleeve(art: widget.track.artPath, size: sleeve, theme: t),
+                  ),
                 ),
               ],
             ),

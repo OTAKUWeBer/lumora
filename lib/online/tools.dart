@@ -328,6 +328,17 @@ int _phoneRuns = 0;
 Future<File> _phoneMarker() async => File(p.join(await _toolsDir(), 'online_on'));
 Future<bool> _phoneOn() async => (await _phoneMarker()).exists();
 
+/// Whether the phone is on mobile data (or any connection Android calls metered). Always
+/// false on a computer.
+Future<bool> onMeteredNetwork() async {
+  if (!Platform.isAndroid) return false;
+  try {
+    return await _phone.invokeMethod<bool>('metered').timeout(const Duration(seconds: 2)) ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
 Future<void> _phoneSetUp(void Function(String) report, {bool update = false}) async {
   try {
     report('Unpacking the online engine…');

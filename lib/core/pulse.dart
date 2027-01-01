@@ -89,8 +89,8 @@ class _PulseEngine {
   Future<Uint8List?> _energyOf(String path, String dir, void Function(Uint8List) onStart) {
     final song = onlineFor(path);
     if (song == null) return loadEnergy(path, dir, onStart: onStart);
-    final small = analysisFor(path) ?? '';
-    return small.isEmpty ? Future.value(null) : loadEnergyOnline(small, song.videoId, dir, onStart: onStart);
+    // Without an address (a song kept on disk) the map saved on its first play is still used.
+    return loadEnergyOnline(analysisFor(path) ?? '', song.videoId, dir, onStart: onStart);
   }
 
   /// The next song in the queue, if it is a file.

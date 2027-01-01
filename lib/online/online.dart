@@ -19,6 +19,7 @@ import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
+import 'finder.dart';
 import 'models.dart';
 import 'tools.dart';
 
@@ -756,25 +757,81 @@ Future<OnlineTrack> resolveOnline(OnlineTrack track) => _guard(() async {
 /// copy of the same audio (about 1.5 MB) for finding its beats. Empty when there is none.
 typedef StreamUrls = ({String play, String analyse});
 
-/// Direct audio addresses from yt-dlp, both from the one lookup. They stop working after
-/// a few hours, so they are asked for when the song is about to play.
-Future<StreamUrls> streamUrl(String videoId) => _guard(() async {
-  if (!_videoIdPattern.hasMatch(videoId)) throw const FriendlyError('This song cannot be played right now. Try another result.');
-  final out = await tool(ToolName.ytDlp, [
-    '--no-playlist',
-    '--no-warnings',
-    '-f',
-    // The best audio to play, then the smallest AAC copy, which every platform can decode.
-    'bestaudio/best,worstaudio[ext=m4a]/worstaudio',
-    '-g',
-    'https://music.youtube.com/watch?v=$videoId',
-  ], const Duration(seconds: 45));
+/// How long the in-app finder has on its own before yt-dlp is started beside it.
+const quickHeadStart = Duration(seconds: 4);
+
+/// Direct audio addresses for a song. They stop working after a few hours, so they are
+/// asked for when the song is about to play.
+///
+/// Two finders: [quickStreams] reads YouTube's answer inside the app (about a second, and
+/// no Python to start on a phone), and yt-dlp, slower but the one that keeps up with
+/// YouTube's changes. The quick one goes first; yt-dlp joins if it fails or hasn't answered
+/// within [quickHeadStart], and whichever brings a working address first wins. [works]
+/// checks an address from the quick finder really plays before it is trusted.
+Future<StreamUrls> streamUrl(String videoId, {StreamQuality quality = StreamQuality.best, Future<bool> Function(String url)? works}) =>
+    _guard(() async {
+      if (!_videoIdPattern.hasMatch(videoId)) throw const FriendlyError('This song cannot be played right now. Try another result.');
+      final quick = () async {
+        try {
+          final found = await quickStreams(videoId, quality);
+          if (found == null || (works != null && !await works(found.play))) return null;
+          return found;
+        } catch (_) {
+          return null; // yt-dlp has the last word
+        }
+      }();
+      final early = await quick.timeout(quickHeadStart, onTimeout: () => null);
+      if (early != null) return early;
+
+      final stop = Cancel();
+      final slow = _ytDlpStreams(videoId, quality, stop);
+      final winner = Completer<StreamUrls>();
+      unawaited(
+        quick.then((found) {
+          if (found == null || winner.isCompleted) return;
+          winner.complete(found);
+          stop.stop(); // not needed any more
+        }),
+      );
+      unawaited(
+        slow.then(
+          (found) {
+            if (!winner.isCompleted) winner.complete(found);
+          },
+          onError: (Object e, StackTrace st) async {
+            final found = await quick;
+            if (winner.isCompleted) return;
+            found != null ? winner.complete(found) : winner.completeError(e, st);
+          },
+        ),
+      );
+      return winner.future;
+    });
+
+/// yt-dlp's format choice for each quality. After the comma: the smallest AAC copy, which
+/// every platform can decode, for finding the beats.
+String _formats(StreamQuality q) {
+  final play = switch (q) {
+    StreamQuality.best => 'bestaudio/best',
+    StreamQuality.balanced => 'bestaudio[abr<=140]/bestaudio/best',
+    StreamQuality.saver => 'worstaudio[abr>=40]/worstaudio/bestaudio',
+  };
+  return '$play,worstaudio[ext=m4a]/worstaudio';
+}
+
+Future<StreamUrls> _ytDlpStreams(String videoId, StreamQuality quality, Cancel cancel) async {
+  final out = await tool(
+    ToolName.ytDlp,
+    ['--no-playlist', '--no-warnings', '-f', _formats(quality), '-g', 'https://music.youtube.com/watch?v=$videoId'],
+    const Duration(seconds: 45),
+    cancel: cancel,
+  );
   final urls = out.split(RegExp(r'\r?\n')).map((l) => l.trim()).where((l) => l.startsWith('http')).toList();
   if (urls.isEmpty) {
     throw const FriendlyError('This song cannot be played right now. Try another result.');
   }
   return (play: urls.first, analyse: urls.length > 1 ? urls[1] : '');
-});
+}
 
 /// The cover as a file in [folder], for the player, the mini player and the system controls.
 Future<String?> cacheCover(OnlineTrack track, String folder) async {

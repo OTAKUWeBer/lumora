@@ -33,6 +33,14 @@ object OnlineEngine {
         MethodChannel(messenger, "lumora/online").setMethodCallHandler { call, result ->
             when (call.method) {
                 "kill" -> result.success(YoutubeDL.getInstance().destroyProcessById(call.argument<String>("id") ?: ""))
+                // Mobile data (or a hotspot): online songs then play at the data-saving quality.
+                "metered" -> result.success(
+                    try {
+                        (app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered
+                    } catch (_: Throwable) {
+                        false
+                    }
+                )
                 "init", "update", "run" -> thread(name = "lumora-online") {
                     try {
                         ensure(app)

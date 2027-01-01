@@ -4,7 +4,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart' show InsertMode;
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:media_kit/media_kit.dart' show NativePlayer;
 import 'package:path/path.dart' as p;
 
 import '../core/paths.dart';
@@ -155,6 +158,15 @@ class OnlineController extends Notifier<OnlineState> {
         _queueNext(_playId); // in case it could not be done without internet
       }
     });
+    // An online song whose address died part way asks here for a new one.
+    final np = ref.read(playerProvider.notifier)..renew = _renewFor;
+    // Keeping a played song: it counts only if it loaded in one go from its start.
+    ref.listen(playerProvider.select((s) => s.current?.path), (_, path) => _keepBase = (path, np.seeks));
+    final buffered = np.player.stream.buffer.listen(_maybeKeep);
+    ref.onDispose(() {
+      buffered.cancel();
+      if (np.renew == _renewFor) np.renew = null;
+    });
     return const OnlineState();
   }
 
@@ -170,6 +182,44 @@ class OnlineController extends Notifier<OnlineState> {
     if (!onlineSupported) return;
     final tools = await checkTools(); // first, so a newer state is not overwritten
     state = state.copyWith(tools: tools);
+    if (tools.ready) _scheduleUpdate();
+  }
+
+  // ── keeping yt-dlp up to date ─────────────────────────────
+  // YouTube changes often, and an old yt-dlp then stops finding songs. Every few days a
+  // newer one is fetched in the background, and at once (at most twice a day) when a
+  // song can't be found.
+  static const _updatedKey = 'ytdlp_updated_at';
+  Future<bool>? _updating;
+  bool _updateScheduled = false;
+
+  void _scheduleUpdate() {
+    if (_updateScheduled) return;
+    _updateScheduled = true;
+    // Not while the app starts, and not under a lookup that is running.
+    Timer(const Duration(seconds: 20), () async {
+      if (_urls.isNotEmpty) await Future.wait(_urls.values.map((f) => f.then((_) {}, onError: (_) {})));
+      await _updateYtDlp();
+    });
+  }
+
+  Future<bool> _updateYtDlp({Duration olderThan = const Duration(days: 3)}) {
+    final prefs = ref.read(prefsProvider);
+    final last = DateTime.fromMillisecondsSinceEpoch(prefs.getInt(_updatedKey) ?? 0);
+    if (DateTime.now().difference(last) < olderThan) return Future.value(false);
+    return _updating ??= () async {
+      try {
+        await installTools((_) {}, update: true);
+        await prefs.setInt(_updatedKey, DateTime.now().millisecondsSinceEpoch);
+        debugPrint('online: yt-dlp updated');
+        return true;
+      } catch (e) {
+        debugPrint('online: yt-dlp update failed: $e'); // tried again next time
+        return false;
+      } finally {
+        _updating = null;
+      }
+    }();
   }
 
   Future<void>? _installing;
@@ -182,6 +232,7 @@ class OnlineController extends Notifier<OnlineState> {
       await installTools((m) {
         if (m.isNotEmpty) state = state.copyWith(installing: m);
       }, update: update);
+      await ref.read(prefsProvider).setInt(_updatedKey, DateTime.now().millisecondsSinceEpoch);
       final tools = await checkTools();
       state = state.copyWith(installing: '', tools: tools);
     } catch (e) {
@@ -216,15 +267,29 @@ class OnlineController extends Notifier<OnlineState> {
       if (id != _searchId) return; // a newer search replaced this one
       state = state.copyWith(searching: false, results: found, error: found.isEmpty ? 'Nothing found for “$q”.' : '');
       // Looking up a stream takes several seconds, most of all on a phone. Get the top
-      // results ready now, side by side, so that tapping one of them starts at once.
-      if (state.tools?.ytDlp ?? false) {
-        for (final r in found.where((r) => r.videoId.isNotEmpty).take(3)) {
-          unawaited(_stream(r.videoId).then((_) {}, onError: (_) {}));
-        }
-      }
+      // results ready, so that tapping one of them starts at once. Search runs as the user
+      // types: wait until the results have stayed on screen a moment, so each keystroke
+      // doesn't start its own set of yt-dlp runs.
+      if (state.tools?.ytDlp ?? false) unawaited(_warmResults(id, found));
     } catch (e) {
       if (id != _searchId) return;
       state = state.copyWith(searching: false, results: const [], error: errorText(e));
+    }
+  }
+
+  Future<void> _warmResults(int id, List<OnlineTrack> found) async {
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    final top = found.where((r) => r.videoId.isNotEmpty).take(Platform.isAndroid ? 2 : 3).toList();
+    for (final r in top) {
+      if (id != _searchId) return; // a newer search replaced these results
+      if (await _kept(r.videoId) != null) continue; // plays from the disk anyway
+      final lookup = _stream(r.videoId).then((_) {}, onError: (_) {});
+      // A phone starts a whole Python for each lookup: one at a time there keeps it responsive.
+      if (Platform.isAndroid) {
+        await lookup;
+      } else {
+        unawaited(lookup);
+      }
     }
   }
 
@@ -291,39 +356,330 @@ class OnlineController extends Notifier<OnlineState> {
   final _urls = <String, Future<StreamUrls>>{};
   final _urlOf = <String, StreamUrls>{};
 
-  Future<StreamUrls> _stream(String videoId) {
-    final known = _urlOf[videoId];
-    if (known != null && streamIsFresh(known.play)) return Future.value(known);
-    return _urls[videoId] ??= streamUrl(videoId)
-        .then((url) {
-          _urlOf[videoId] = url;
-          return url;
-        })
+  /// Stream addresses and Spotify → YouTube Music matches are kept between launches:
+  /// a song played again (within the few hours its address lasts) starts without yt-dlp,
+  /// and a Spotify song is never matched twice.
+  static const _urlsKey = 'online_stream_urls', _matchesKey = 'online_matches';
+  static const _maxMatches = 600;
+  bool _cacheLoaded = false;
+  final _matches = <String, OnlineTrack>{};
+
+  void _loadCache() {
+    if (_cacheLoaded) return;
+    _cacheLoaded = true;
+    try {
+      final prefs = ref.read(prefsProvider);
+      final urls = jsonDecode(prefs.getString(_urlsKey) ?? '{}');
+      if (urls is Map) {
+        for (final MapEntry(:key, :value) in urls.entries) {
+          if (key is! String || value is! Map || value['play'] is! String) continue;
+          final play = value['play'] as String;
+          if (!streamIsFresh(play)) continue;
+          _urlOf[key] = (play: play, analyse: value['analyse'] is String ? value['analyse'] as String : '');
+          _fromDisk.add(key);
+        }
+      }
+      final matches = jsonDecode(prefs.getString(_matchesKey) ?? '[]');
+      for (final m in _list(matches)) {
+        final t = OnlineTrack.fromJson(m);
+        if (t != null && t.videoId.isNotEmpty) _matches[t.url] = t;
+      }
+    } catch (_) {
+      // A damaged cache is only a slower start.
+    }
+  }
+
+  void _saveUrls() {
+    try {
+      _urlOf.removeWhere((_, u) => !streamIsFresh(u.play));
+      ref.read(prefsProvider).setString(
+        _urlsKey,
+        jsonEncode({
+          for (final MapEntry(:key, :value) in _urlOf.entries) key: {'play': value.play, 'analyse': value.analyse},
+        }),
+      );
+    } catch (_) {}
+  }
+
+  void _saveMatches() {
+    try {
+      while (_matches.length > _maxMatches) {
+        _matches.remove(_matches.keys.first); // oldest first: a map keeps insertion order
+      }
+      ref.read(prefsProvider).setString(_matchesKey, jsonEncode([for (final t in _matches.values) t.toJson()]));
+    } catch (_) {}
+  }
+
+  /// [resolveOnline], remembering the answer for a Spotify track.
+  Future<OnlineTrack> _resolve(OnlineTrack wanted) async {
+    if (wanted.videoId.isNotEmpty) return wanted;
+    _loadCache();
+    final known = _matches[wanted.url];
+    if (known != null) return known;
+    final t = await resolveOnline(wanted);
+    _matches[wanted.url] = t;
+    _saveMatches();
+    return t;
+  }
+
+  /// Looks up the stream of the song after the next one in the background, so skipping
+  /// twice in a row, or the queue moving on, doesn't wait for yt-dlp.
+  void _warmAhead() {
+    final after = _upNext.firstOrNull;
+    if (after == null) return;
+    unawaited(
+      _resolve(after).then((t) async {
+        if (await _kept(t.videoId) == null) await _stream(t.videoId);
+      }).then((_) {}, onError: (_) {}),
+    );
+  }
+
+  Future<StreamUrls> _stream(String videoId) async {
+    _loadCache();
+    final q = await qualityNow();
+    final key = '$videoId|${q.name}';
+    final known = _urlOf[key];
+    final fresh = known != null && streamIsFresh(known.play);
+    if (known != null && fresh && !_fromDisk.contains(key)) return known;
+    return _urls[key] ??= () async {
+      // Saved on an earlier launch: YouTube ties an address to the network it was given
+      // on, so check it still plays (two bytes) before trusting it.
+      if (fresh) {
+        _fromDisk.remove(key);
+        if (await _stillServes(known.play)) return known;
+        _urlOf.remove(key);
+      }
+      final url = await _lookUp(videoId, q);
+      _urlOf[key] = url;
+      _saveUrls();
+      return url;
+    }()
         // A block body: `=> _urls.remove(...)` would hand back this very future, and
         // whenComplete would then wait for itself forever.
         .whenComplete(() {
-          _urls.remove(videoId);
+          _urls.remove(key);
         });
   }
 
-  /// A player track for an online song: stream address, cover, and the song's details.
+  Future<StreamUrls> _lookUp(String videoId, StreamQuality q) async {
+    try {
+      return await streamUrl(videoId, quality: q, works: _stillServes);
+    } on FriendlyError catch (e) {
+      // Nothing an update would change: no internet, no tools, a song YouTube won't give.
+      if (const ['OFFLINE', 'TIMEOUT', 'CANCELLED', 'MISSING', 'UNSUPPORTED'].contains(e.code)) rethrow;
+      // Otherwise a newer yt-dlp may know YouTube's latest change: fetch it and ask again.
+      if (!await _updateYtDlp(olderThan: const Duration(hours: 12))) rethrow;
+      return streamUrl(videoId, quality: q, works: _stillServes);
+    }
+  }
+
+  /// Forgets every address known for a song, so the next lookup asks afresh.
+  void _forgetStreams(String videoId) {
+    _urlOf.removeWhere((k, _) => k == videoId || k.startsWith('$videoId|'));
+    _fromDisk.removeWhere((k) => k == videoId || k.startsWith('$videoId|'));
+  }
+
+  /// Stream addresses read back from an earlier launch and not yet checked.
+  final _fromDisk = <String>{};
+
+  static Future<bool> _stillServes(String url) async {
+    final client = http.Client();
+    try {
+      final r = await client.send(http.Request('GET', Uri.parse(url))..headers['Range'] = 'bytes=0-1').timeout(const Duration(seconds: 5));
+      return r.statusCode == 200 || r.statusCode == 206;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(); // the body is not wanted
+    }
+  }
+
+  // ── sound quality ─────────────────────────────────────────
+  StreamQuality get quality => StreamQuality.byName(ref.read(prefsProvider).getString('online_quality'), StreamQuality.best);
+
+  /// On mobile data (phones only).
+  StreamQuality get mobileQuality => StreamQuality.byName(ref.read(prefsProvider).getString('online_quality_mobile'), StreamQuality.saver);
+
+  Future<void> setQuality(StreamQuality q, {bool mobile = false}) async {
+    await ref.read(prefsProvider).setString(mobile ? 'online_quality_mobile' : 'online_quality', q.name);
+    state = state.copyWith();
+  }
+
+  bool _metered = false;
+  DateTime _meteredAt = DateTime(2000);
+
+  /// The quality for the connection the phone is on now (asked at most every 20 seconds).
+  Future<StreamQuality> qualityNow() async {
+    if (!Platform.isAndroid) return quality;
+    if (DateTime.now().difference(_meteredAt) > const Duration(seconds: 20)) {
+      _metered = await onMeteredNetwork();
+      _meteredAt = DateTime.now();
+    }
+    return _metered ? mobileQuality : quality;
+  }
+
+  // ── songs kept on disk ────────────────────────────────────
+  // A song that played through is written out from the player's own memory (no second
+  // download), so playing it again starts at once and works with no internet.
+  static const _keepLimit = 500 * 1024 * 1024;
+  bool get keepSongs => ref.read(prefsProvider).getBool('online_keep_songs') ?? true;
+
+  Future<void> setKeepSongs(bool on) async {
+    await ref.read(prefsProvider).setBool('online_keep_songs', on);
+    if (!on) await clearKept();
+    state = state.copyWith();
+  }
+
+  Future<Directory> _keptDir() async => Directory(await dataPath('online_songs'));
+
+  /// The kept copy of a song, if there is one.
+  Future<File?> _kept(String videoId) async {
+    if (videoId.isEmpty) return null;
+    final f = File(p.join((await _keptDir()).path, '$videoId.mka'));
+    try {
+      return await f.exists() && await f.length() > 32 * 1024 ? f : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Bytes taken by kept songs.
+  Future<int> keptSize() async {
+    try {
+      final dir = await _keptDir();
+      if (!await dir.exists()) return 0;
+      var n = 0;
+      await for (final e in dir.list()) {
+        if (e is File) n += await e.length();
+      }
+      return n;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<void> clearKept() async {
+    final dir = await _keptDir();
+    final playing = ref.read(playerProvider).current?.path;
+    try {
+      await for (final e in dir.list()) {
+        // The one playing now stays until it is done.
+        if (e is File && e.path != playing) await e.delete().catchError((_) => e);
+      }
+    } catch (_) {}
+    state = state.copyWith();
+  }
+
+  /// The song playing when its start was seen, and the player's seek count then.
+  (String?, int)? _keepBase;
+  bool _keeping = false;
+  final _keptIds = <String>{};
+
+  Future<void> _maybeKeep(Duration buffered) async {
+    if (_keeping || !keepSongs) return;
+    final np = ref.read(playerProvider.notifier);
+    final cur = ref.read(playerProvider).current;
+    if (cur == null || !cur.path.startsWith('http')) return;
+    final song = onlineFor(cur.path);
+    if (song == null || song.videoId.isEmpty || _keptIds.contains(song.videoId)) return;
+    // Loaded in one go from the start: no seek since it began, and not reopened part way.
+    final base = _keepBase;
+    if (base == null || base.$1 != cur.path || base.$2 != np.seeks || np.partWay.contains(cur.path)) return;
+    final len = np.player.state.duration;
+    if (len < const Duration(seconds: 30) || buffered < len - const Duration(milliseconds: 1500)) return;
+    final mpv = np.player.platform;
+    if (mpv is! NativePlayer) return;
+    _keeping = true;
+    _keptIds.add(song.videoId);
+    File? part;
+    try {
+      final dir = await _keptDir();
+      await dir.create(recursive: true);
+      final target = File(p.join(dir.path, '${song.videoId}.mka'));
+      if (await target.exists()) return;
+      part = File(p.join(dir.path, '${song.videoId}.part.mka'));
+      // libmpv writes what it holds of the song into a file, as it came (Matroska holds
+      // both the Opus and the AAC copies).
+      await mpv.command(['dump-cache', 'no', 'no', part.path]);
+      // It may finish writing after the command returns: wait until the size stands still.
+      var last = -1;
+      for (var i = 0; i < 30; i++) {
+        final n = await part.exists() ? await part.length() : 0;
+        if (n > 0 && n == last) break;
+        last = n;
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+      // At least ~24 kbps across the whole song, or something is missing.
+      if (!await part.exists() || await part.length() < len.inSeconds * 3000) return;
+      await part.rename(target.path);
+      part = null;
+      debugPrint('online: kept ${song.title}');
+      await _pruneKept(dir);
+      state = state.copyWith();
+    } catch (e) {
+      debugPrint('online: could not keep ${song.title}: $e');
+    } finally {
+      if (part != null) await part.delete().catchError((_) => part!);
+      _keeping = false;
+    }
+  }
+
+  /// The oldest-played kept songs go once they take more than [_keepLimit].
+  Future<void> _pruneKept(Directory dir) async {
+    try {
+      final files = [
+        await for (final e in dir.list())
+          if (e is File && !e.path.endsWith('.part.mka')) e,
+      ];
+      final dated = [for (final f in files) (f, await f.lastModified(), await f.length())]..sort((a, b) => a.$2.compareTo(b.$2));
+      var total = dated.fold<int>(0, (n, x) => n + x.$3);
+      for (final (f, _, size) in dated) {
+        if (total <= _keepLimit) break;
+        await f.delete().catchError((_) => f);
+        total -= size;
+      }
+    } catch (_) {}
+  }
+
+  /// A new address for an online song whose old one died part way ([LumoraPlayer.renew]).
+  Future<String?> _renewFor(Track t) async {
+    final song = onlineFor(t.path);
+    if (song == null || song.videoId.isEmpty) return null;
+    _forgetStreams(song.videoId);
+    final urls = await _stream(song.videoId);
+    _streaming[urls.play] = song;
+    _analysis[urls.play] = urls.analyse;
+    return urls.play;
+  }
+
+  /// A player track for an online song: stream address (or its kept copy), cover, and the song's details.
   Future<Track> _playable(OnlineTrack wanted) async {
-    final t = await resolveOnline(wanted);
+    final t = await _resolve(wanted);
     // Side by side, but awaited one by one: a failure then comes through as itself
     // (a record's `.wait` would wrap it). The cover never fails, it is just left out.
     final cover = cacheCover(t, await dataPath('online_art'));
-    final urls = await _stream(t.videoId);
-    // A known address needs no internet to look up, but does to play: without internet,
-    // say so instead of stopping what plays for a song that can't load.
-    if (!await _reachable(urls.play)) {
-      throw const FriendlyError('Could not reach the service. Check the connection.', code: 'OFFLINE');
+    final kept = keepSongs ? await _kept(t.videoId) : null;
+    final String path;
+    if (kept != null) {
+      // Played before: from the disk, at once, with or without internet.
+      path = kept.path;
+      unawaited(kept.setLastModified(DateTime.now()).catchError((_) {}));
+      _analysis[path] = '';
+    } else {
+      final urls = await _stream(t.videoId);
+      // A known address needs no internet to look up, but does to play: without internet,
+      // say so instead of stopping what plays for a song that can't load.
+      if (!await _reachable(urls.play)) {
+        throw const FriendlyError('Could not reach the service. Check the connection.', code: 'OFFLINE');
+      }
+      path = urls.play;
+      _analysis[path] = urls.analyse;
     }
     final art = await cover;
-    _streaming[urls.play] = t;
-    _analysis[urls.play] = urls.analyse;
+    _streaming[path] = t;
     return Track(
       id: -(t.videoId.hashCode.abs() + 1), // never a library row
-      path: urls.play,
+      path: path,
       title: t.title,
       artist: t.artist.isEmpty ? 'Unknown artist' : t.artist,
       album: t.album.isEmpty ? 'Online' : t.album,
@@ -398,6 +754,7 @@ class OnlineController extends Notifier<OnlineState> {
           // Only behind the same online queue, never into one chosen meanwhile.
           if (id != _playId || player.queueStarts != starts) return;
           await player.append(track);
+          _warmAhead();
           return;
         } on FriendlyError catch (e) {
           // No internet: keep it for later. Anything else: try the one after it.
@@ -457,7 +814,7 @@ class OnlineController extends Notifier<OnlineState> {
     if (t == null || streamIsFresh(cur.path)) return;
     _refreshing = true;
     try {
-      _urlOf.remove(t.videoId);
+      _forgetStreams(t.videoId);
       final urls = await _stream(t.videoId);
       _streaming[urls.play] = t;
       _analysis[urls.play] = urls.analyse;
