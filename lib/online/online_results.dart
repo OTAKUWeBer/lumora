@@ -295,9 +295,55 @@ class _Row extends ConsumerWidget {
       ),
     };
 
+    // Press and hold (or right-click): add it without stopping the song that plays.
+    Future<void> menu() async {
+      final choice = await showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: t.surface,
+        builder: (sheet) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: t.text, fontWeight: FontWeight.w600)),
+                subtitle: Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+              ListTile(leading: const Icon(Icons.play_arrow_rounded), title: const Text('Play now'), onTap: () => Navigator.pop(sheet, 'play')),
+              ListTile(leading: const Icon(Icons.playlist_play_rounded), title: const Text('Play next'), onTap: () => Navigator.pop(sheet, 'next')),
+              ListTile(leading: const Icon(Icons.queue_music_rounded), title: const Text('Add to queue'), onTap: () => Navigator.pop(sheet, 'queue')),
+              if (j == null && ready)
+                ListTile(leading: const Icon(Icons.download_rounded), title: const Text('Download to your library'), onTap: () => Navigator.pop(sheet, 'download')),
+            ],
+          ),
+        ),
+      );
+      if (choice == null || !context.mounted) return;
+      final say = ScaffoldMessenger.maybeOf(context);
+      void tell(String text) => say
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
+      switch (choice) {
+        case 'play':
+          await play();
+        case 'download':
+          c.download(track);
+        case 'next' || 'queue':
+          final playing = ref.read(playerProvider).current != null;
+          if (playing) tell(choice == 'next' ? 'Getting it ready to play next' : 'Adding it to the queue');
+          try {
+            await c.enqueue(track, next: choice == 'next');
+            if (playing) tell(choice == 'next' ? 'Plays next' : 'Added to the queue');
+          } catch (_) {
+            tell('Could not add it. See the message under the song.');
+          }
+      }
+    }
+
     return InkWell(
       borderRadius: BorderRadius.circular(t.radius * .7),
       onTap: play,
+      onLongPress: menu,
+      onSecondaryTap: menu,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(

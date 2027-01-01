@@ -729,6 +729,22 @@ class OnlineController extends Notifier<OnlineState> {
     }
   }
 
+  /// Puts an online song in the queue without stopping what plays: right after the
+  /// current song ([next]) or at the end. With nothing playing, it just plays.
+  Future<void> enqueue(OnlineTrack wanted, {bool next = false}) async {
+    final player = ref.read(playerProvider.notifier);
+    if (ref.read(playerProvider).current == null) return play(wanted, from: const []);
+    state = state.copyWith(playErrors: {...state.playErrors}..remove(wanted.url));
+    try {
+      await _ensureTools();
+      final track = await _playable(wanted);
+      next ? await player.addNext(track) : await player.append(track);
+    } catch (e) {
+      state = state.copyWith(playErrors: {...state.playErrors, wanted.url: errorText(e)});
+      rethrow;
+    }
+  }
+
   /// Clears the "getting ready" mark, unless a newer online song has it now.
   void _doneLoading(int id) {
     if (id == _playId) state = state.copyWith(loading: '');

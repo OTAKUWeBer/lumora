@@ -70,7 +70,7 @@ Online is optional and off until you use it.
 - **On a phone**, open the Online tab and tap **Turn on**.
 - **On a computer**, the first time you play or download a song, Lumora fetches two free tools it needs (yt-dlp and ffmpeg, about 100 MB) and keeps them in its own folder.
 
-Search for a song, or paste a Spotify or YouTube link. Tap a result to play it, or tap the download button to save it to your library. Downloads go to `Music/Lumora` unless you choose another folder in Settings.
+Search for a song, or paste a Spotify or YouTube link. Tap a result to play it, press and hold (or right-click) it to play it next or add it to the queue without stopping the current song, or tap the download button to save it to your library. Downloads go to `Music/Lumora` unless you choose another folder in Settings.
 
 In **Settings → Online** you can choose the sound quality (Best, Balanced or Data saver), and on a phone a separate one for mobile data. Songs you play through are kept on the device (up to 500 MB), so playing them again starts at once and works offline; turn this off or clear them there. Lumora keeps yt-dlp up to date by itself.
 
